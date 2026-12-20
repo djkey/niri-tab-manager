@@ -1,0 +1,9 @@
+build/
+build-*/
+releases/
+docs/
+.envrc
+.cache/
+.direnv/
+*.o
+*.tmp

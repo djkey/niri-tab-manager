@@ -1,0 +1,57 @@
+#pragma once
+
+#include "config.hpp"
+#include "niri_ipc.hpp"
+#include "workspace_row.hpp"
+
+#include <unordered_map>
+#include <vector>
+
+namespace tabmgr {
+
+struct DropTarget {
+    bool valid = false;
+    int target_ws_idx = 0;
+    int slot = 0;
+    bool is_new_ws_row = false;
+    int indicator_x = 0;
+    int indicator_y = 0;
+    int indicator_h = 0;
+};
+
+struct MapLayout {
+    int monitor_w = 1920;
+    int monitor_h = 1080;
+    int scrim_y = 0;
+    int scrim_h = 0;
+    int scroll_area_y = 0;
+    int scroll_area_h = 0;
+
+    int viewport_x = 0;
+    int viewport_w = 192;
+
+    std::vector<WorkspaceRow> rows;
+
+    void rebuild(
+        NiriIpc& niri,
+        const Config& cfg,
+        int mon_w,
+        int mon_h,
+        double vertical_scroll_row,
+        std::unordered_map<uint64_t, int>& view_left_cache,
+        const std::unordered_map<uint64_t, int>& col_scroll_map);
+
+    double maxScrollRow(const Config& cfg) const;
+    int rowIndexForActive() const;
+
+    WindowCard* hitTestCard(int px, int py) const;
+    const WorkspaceRow* hitTestNewWsRow(int px, int py) const;
+    DropTarget computeDropTarget(
+        int px,
+        int py,
+        int source_ws_idx,
+        int orig_slot_idx,
+        const LayoutConfig& cfg) const;
+};
+
+} // namespace tabmgr
