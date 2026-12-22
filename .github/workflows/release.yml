@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach binaries to (e.g. v1.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Determine tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config git \
+            nlohmann-json3-dev \
+            libwayland-dev wayland-protocols libwayland-bin \
+            libxkbcommon-dev \
+            libcairo2-dev libpango1.0-dev \
+            libgdk-pixbuf-2.0-dev librsvg2-dev
+
+      - name: Fetch wlr-protocols
+        run: |
+          git clone --depth 1 https://gitlab.freedesktop.org/wlroots/wlr-protocols.git /tmp/wlr-protocols
+
+      - name: Configure and build
+        env:
+          WLR_PROTOCOLS_DIR: /tmp/wlr-protocols
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          strip build/niri-tab-manager build/niri-tab-manager-ctl
+
+      - name: Package tarball and checksum
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          PKG="niri-tab-manager-${TAG}-linux-x86_64"
+          mkdir -p "dist/${PKG}"
+          cp build/niri-tab-manager build/niri-tab-manager-ctl "dist/${PKG}/"
+          cp README.md "dist/${PKG}/"
+          tar -C dist -czf "${PKG}.tar.gz" "${PKG}"
+          sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          PKG="niri-tab-manager-${TAG}-linux-x86_64"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${PKG}.tar.gz" "${PKG}.tar.gz.sha256" --clobber
+          else
+            gh release create "$TAG" "${PKG}.tar.gz" "${PKG}.tar.gz.sha256" \
+              --title "$TAG" --generate-notes
+          fi
