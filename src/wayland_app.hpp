@@ -61,6 +61,7 @@ private:
     bool createTriggerSurface();
     ShmBuffer* acquireOverlayBuffer(int w, int h);
     void paintTriggerBuffer();
+    void updateMods();
     void handleInputResult(const InputResult& res);
 
     // Wayland listeners
@@ -119,7 +120,13 @@ private:
     int trigger_w_ = 0;
 
     wl_surface* pointer_focus_ = nullptr;
-    bool shift_held_ = false;
+    Modifiers mods_;
+    bool key_z_ = false;
+    bool key_x_ = false;
+    bool key_c_ = false;
+    bool mod_shift_ = false;
+    bool mod_ctrl_ = false;
+    bool mod_alt_ = false;
 
     xkb_context* xkb_ctx_ = nullptr;
     xkb_keymap* xkb_keymap_ = nullptr;

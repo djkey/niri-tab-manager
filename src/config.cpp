@@ -54,6 +54,7 @@ void readColor(const nlohmann::json& j, const char* key, Color& out) {
 
 } // namespace
 
+// Парсит цвет из строки "#RRGGBB" или "#RRGGBBAA" (с опциональным переопределением alpha).
 Color Color::hex(const std::string& str, double alpha_override) {
     Color c;
     std::string s = str;
@@ -68,10 +69,12 @@ Color Color::hex(const std::string& str, double alpha_override) {
     return c;
 }
 
+// Создаёт цвет из компонент 0..255 и прозрачности 0.0..1.0.
 Color Color::rgba(int r, int g, int b, double a) {
     return Color{r / 255.0, g / 255.0, b / 255.0, a};
 }
 
+// Возвращает путь по умолчанию к файлу конфигурации пользователя.
 std::string Config::defaultPath() {
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
         return std::string(xdg) + "/niri-tab-manager/config.json";
@@ -82,6 +85,7 @@ std::string Config::defaultPath() {
     return "config.json";
 }
 
+// Загружает параметры layout и theme из файла; при его отсутствии оставляет дефолты.
 bool Config::load(const std::string& path) {
     std::ifstream file(path);
     if (!file.is_open()) {

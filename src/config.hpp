@@ -66,14 +66,14 @@ struct ThemeConfig {
 
     // Активная карточка (текущее фокусное окно)
     Color active_bg = Color::hex("#09263c");
-    Color active_border = Color::hex("#00ffff");
+    Color active_border = Color::hex("#ffb700");
     Color active_text_app = Color::hex("#ffffff");
     Color active_text_main = Color::hex("#ffffff");
     Color active_text_sub = Color::hex("#a0f0ff");
 
     // Якорь неактивного рабочего стола
     Color anchor_bg = Color::hex("#241e12");
-    Color anchor_border = Color::hex("#ffb700");
+    Color anchor_border = Color::hex("#00ffff");
     Color anchor_text_app = Color::hex("#ffe082");
     Color anchor_text_main = Color::hex("#fff8e1");
     Color anchor_text_sub = Color::hex("#e6c885");

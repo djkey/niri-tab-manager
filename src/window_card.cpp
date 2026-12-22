@@ -1,4 +1,6 @@
 #include "window_card.hpp"
+#include "app_info.hpp"
+#include "process_control.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -117,20 +119,22 @@ int WindowCard::computeCardWidth(int monitor_width, double scale_k, int min_widt
     return std::max(static_cast<int>(std::lround(raw_w * scale_k)), min_width);
 }
 
+// Возвращает реальное состояние заморозки процесса в системе (/proc/<pid>/stat).
+bool WindowCard::effectiveFrozen() const {
+    return process_control::isFrozen(pid);
+}
+
+// Возвращает пользовательский цвет окна (приоритет) или общий цвет программы из AppInfo.
+std::optional<Color> WindowCard::effectiveCustomColor() const {
+    if (custom_color.has_value()) return custom_color;
+    if (app && app->custom_color.has_value()) return app->custom_color;
+    return std::nullopt;
+}
+
 // Превращает технический app_id (например, "org.gnome.Nautilus") в короткое читаемое имя ("Files").
 std::string WindowCard::displayAppName() const {
-    if (app_id.empty()) return "app";
-    std::string s = toLower(app_id);
-    if (s.find("code") != std::string::npos) return "VS Code";
-    if (s.find("chrome") != std::string::npos) return "Chrome";
-    if (s.find("foot") != std::string::npos) return "Foot";
-    if (s.find("kitty") != std::string::npos) return "Kitty";
-    if (s.find("nautilus") != std::string::npos) return "Files";
-    if (s.find("steam") != std::string::npos) return "Steam";
-    if (s.find("telegram") != std::string::npos) return "Telegram";
-
-    size_t dot = app_id.rfind('.');
-    return (dot != std::string::npos && dot + 1 < app_id.size()) ? app_id.substr(dot + 1) : app_id;
+    if (app && !app->display_name.empty()) return app->display_name;
+    return AppInfo::makeDisplayName(app_id);
 }
 
 // Режет заголовок окна по разделителям (" - ", " | ", " — " и т.д.) на строки.

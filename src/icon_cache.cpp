@@ -98,7 +98,12 @@ std::string IconCache::findIconFile(const std::vector<std::string>& candidates) 
 
 // Загружает SVG (через librsvg) или PNG (через gdk-pixbuf) в поверхность Cairo нужного размера.
 cairo_surface_t* IconCache::loadIconSurface(const std::string& path, int target_size) const {
+    if (target_size <= 0) return nullptr;
     cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, target_size, target_size);
+    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        if (surf) cairo_surface_destroy(surf);
+        return nullptr;
+    }
     cairo_t* cr = cairo_create(surf);
 
     bool ok = false;
@@ -121,30 +126,41 @@ cairo_surface_t* IconCache::loadIconSurface(const std::string& path, int target_
             int n_channels = gdk_pixbuf_get_n_channels(pb);
             const guchar* pixels = gdk_pixbuf_get_pixels(pb);
 
-            cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-            unsigned char* dst = cairo_image_surface_get_data(img);
-            int dst_stride = cairo_image_surface_get_stride(img);
+            cairo_surface_t* img = (w > 0 && h > 0 && n_channels >= 1 && pixels)
+                ? cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h)
+                : nullptr;
+            if (img && cairo_surface_status(img) == CAIRO_STATUS_SUCCESS) {
+                unsigned char* dst = cairo_image_surface_get_data(img);
+                int dst_stride = cairo_image_surface_get_stride(img);
 
-            for (int y = 0; y < h; ++y) {
-                const guchar* srow = pixels + y * rowstride;
-                uint32_t* drow = reinterpret_cast<uint32_t*>(dst + y * dst_stride);
-                for (int x = 0; x < w; ++x) {
-                    const guchar* p = srow + x * n_channels;
-                    guchar r = p[0], g = p[1], b = p[2];
-                    guchar a = (n_channels >= 4) ? p[3] : 255;
-                    // Premultiplied ARGB
-                    uint32_t pr = (r * a) / 255;
-                    uint32_t pg = (g * a) / 255;
-                    uint32_t pb_v = (b * a) / 255;
-                    drow[x] = (static_cast<uint32_t>(a) << 24) | (pr << 16) | (pg << 8) | pb_v;
+                for (int y = 0; y < h; ++y) {
+                    const guchar* srow = pixels + y * rowstride;
+                    uint32_t* drow = reinterpret_cast<uint32_t*>(dst + y * dst_stride);
+                    for (int x = 0; x < w; ++x) {
+                        const guchar* p = srow + x * n_channels;
+                        guchar r = 0, g = 0, b = 0, a = 255;
+                        if (n_channels >= 3) {
+                            r = p[0]; g = p[1]; b = p[2];
+                            a = (n_channels >= 4) ? p[3] : 255;
+                        } else {
+                            // 1 канал (grayscale) или 2 канала (grayscale + alpha)
+                            r = g = b = p[0];
+                            a = (n_channels == 2) ? p[1] : 255;
+                        }
+                        // Premultiplied ARGB
+                        uint32_t pr = (r * a) / 255;
+                        uint32_t pg = (g * a) / 255;
+                        uint32_t pb_v = (b * a) / 255;
+                        drow[x] = (static_cast<uint32_t>(a) << 24) | (pr << 16) | (pg << 8) | pb_v;
+                    }
                 }
+                cairo_surface_mark_dirty(img);
+                cairo_set_source_surface(cr, img, (target_size - w) / 2.0, (target_size - h) / 2.0);
+                cairo_paint(cr);
+                ok = true;
             }
-            cairo_surface_mark_dirty(img);
-            cairo_set_source_surface(cr, img, (target_size - w) / 2.0, (target_size - h) / 2.0);
-            cairo_paint(cr);
-            cairo_surface_destroy(img);
+            if (img) cairo_surface_destroy(img);
             g_object_unref(pb);
-            ok = true;
         }
         if (err) g_error_free(err);
     }

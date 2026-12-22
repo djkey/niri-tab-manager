@@ -9,6 +9,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+// Точка входа клиента niri-tab-manager-ctl: отправляет одну команду в UNIX-сокет демона.
 int main(int argc, char** argv) {
     std::string cmd = (argc > 1) ? argv[1] : "toggle";
 

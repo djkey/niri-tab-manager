@@ -60,12 +60,15 @@ target_compile_options(niri-tab-manager-ctl PRIVATE -O2)
 add_executable(niri-tab-manager
     src/main.cpp
     src/config.cpp
+    src/app_info.cpp
+    src/process_control.cpp
     src/window_card.cpp
     src/workspace_row.cpp
     src/niri_ipc.cpp
     src/ctl_server.cpp
     src/layout.cpp
     src/input.cpp
+    src/radial_menu.cpp
     src/icon_cache.cpp
     src/renderer.cpp
     src/wayland_app.cpp

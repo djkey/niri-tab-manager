@@ -1,11 +1,16 @@
 #pragma once
 
+#include "config.hpp"
+
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
 
 namespace tabmgr {
+
+class AppInfo;
 
 enum class CardState {
     Normal,
@@ -46,6 +51,12 @@ public:
     int window_h = 0;
     uint64_t focus_timestamp_ns = 0;
 
+    // Ссылка на общий объект программы (1:N). Может быть nullptr до привязки в NiriIpc.
+    AppInfo* app = nullptr;
+
+    // Локальные переопределения окна (приоритет выше, чем у AppInfo).
+    std::optional<Color> custom_color;
+
     // Вычисляемые поля раскладки и взаимодействия
     int ws_idx = 0;
     int slot_idx = 0;
@@ -55,7 +66,13 @@ public:
     CardState state = CardState::Normal;
     bool is_peek = false;
     bool is_hovered = false;
+    bool is_selected = false;
     bool is_dragging = false;
+
+    // Возвращает эффективный статус заморозки (окно OR программа).
+    bool effectiveFrozen() const;
+    // Возвращает эффективный акцентный цвет (локальный у окна, иначе глобальный у AppInfo).
+    std::optional<Color> effectiveCustomColor() const;
 
     // Полностью обновляет поля окна из JSON-объекта Niri (Windows / WindowOpenedOrChanged).
     void updateFromJson(const nlohmann::json& j);

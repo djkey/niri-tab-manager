@@ -4,9 +4,12 @@
 #undef namespace
 
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <limits>
+#include <linux/input-event-codes.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -31,6 +34,10 @@ bool allocateShmBuffer(wl_shm* shm, ShmBuffer& out, int w, int h) {
     if (!shm || w <= 0 || h <= 0) return false;
 
     int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, w);
+    if (stride <= 0) return false;
+    if (static_cast<size_t>(h) > static_cast<size_t>(std::numeric_limits<int32_t>::max()) / static_cast<size_t>(stride)) {
+        return false;
+    }
     size_t size = static_cast<size_t>(stride) * static_cast<size_t>(h);
     int fd = createShmFile(size);
     if (fd < 0) return false;
@@ -42,12 +49,27 @@ bool allocateShmBuffer(wl_shm* shm, ShmBuffer& out, int w, int h) {
     }
 
     wl_shm_pool* pool = wl_shm_create_pool(shm, fd, static_cast<int32_t>(size));
+    if (!pool) {
+        ::munmap(data, size);
+        ::close(fd);
+        return false;
+    }
     wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool);
     ::close(fd);
+    if (!buffer) {
+        ::munmap(data, size);
+        return false;
+    }
 
     cairo_surface_t* surf = cairo_image_surface_create_for_data(
         static_cast<unsigned char*>(data), CAIRO_FORMAT_ARGB32, w, h, stride);
+    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        if (surf) cairo_surface_destroy(surf);
+        wl_buffer_destroy(buffer);
+        ::munmap(data, size);
+        return false;
+    }
 
     out.buffer = buffer;
     out.data = data;
@@ -61,6 +83,7 @@ bool allocateShmBuffer(wl_shm* shm, ShmBuffer& out, int w, int h) {
 
 } // namespace
 
+// Освобождает поверхность Cairo, Wayland-буфер и отображённую SHM-память.
 void ShmBuffer::destroy() {
     if (cairo_surface) {
         cairo_surface_destroy(cairo_surface);
@@ -92,6 +115,7 @@ WaylandApp::~WaylandApp() {
     shutdown();
 }
 
+// Подключается к Wayland, получает глобальные объекты, создаёт нижний триггер высотой trigger_height.
 bool WaylandApp::init() {
     xkb_ctx_ = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     display_ = wl_display_connect(nullptr);
@@ -119,6 +143,7 @@ bool WaylandApp::init() {
     return true;
 }
 
+// Корректно освобождает все Wayland- и xkbcommon-ресурсы.
 void WaylandApp::shutdown() {
     destroyOverlaySurface();
     trigger_buf_.destroy();
@@ -144,15 +169,18 @@ void WaylandApp::shutdown() {
     if (xkb_ctx_) { xkb_context_unref(xkb_ctx_); xkb_ctx_ = nullptr; }
 }
 
+// Возвращает файловый дескриптор Wayland-подключения для использования в poll().
 int WaylandApp::displayFd() const {
     return display_ ? wl_display_get_fd(display_) : -1;
 }
 
+// Читает и обрабатывает входящие события от Wayland-композитора.
 void WaylandApp::dispatchPending() {
     if (!display_) return;
     wl_display_dispatch(display_);
 }
 
+// Принудительно отправляет накопленные Wayland-запросы композитору.
 void WaylandApp::flush() {
     if (display_) wl_display_flush(display_);
 }
@@ -206,7 +234,7 @@ bool WaylandApp::createOverlaySurface() {
     overlay_surface_ = wl_compositor_create_surface(compositor_);
     overlay_layer_ = zwlr_layer_shell_v1_get_layer_surface(
         layer_shell_, overlay_surface_, nullptr,
-        ZWLR_LAYER_SHELL_V1_LAYER_TOP, "niri-tab-manager");
+        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "niri-tab-manager");
 
     static const zwlr_layer_surface_v1_listener listener = {
         onOverlayConfigure,
@@ -260,11 +288,13 @@ ShmBuffer* WaylandApp::acquireOverlayBuffer(int w, int h) {
     return nullptr;
 }
 
+// Помечает SHM-буфер свободным, когда композитор закончил его читать.
 void WaylandApp::onBufferRelease(void* data, wl_buffer*) {
     auto* buf = static_cast<ShmBuffer*>(data);
     buf->busy = false;
 }
 
+// Открывает overlay-поверхность карты и сбрасывает состояние ввода/скролла на активный стол.
 void WaylandApp::show() {
     if (visible_) return;
     visible_ = true;
@@ -278,6 +308,7 @@ void WaylandApp::show() {
     flush();
 }
 
+// Скрывает карту и уничтожает overlay-поверхность с её буферами.
 void WaylandApp::hide() {
     if (!visible_) return;
     visible_ = false;
@@ -286,11 +317,13 @@ void WaylandApp::hide() {
     flush();
 }
 
+// Переключает видимость карты (открывает, если скрыта; скрывает, если открыта).
 void WaylandApp::toggle() {
     if (visible_) hide();
     else show();
 }
 
+// Помечает кадр к перерисовке, если карта сейчас видна.
 void WaylandApp::markDirty() {
     if (visible_) dirty_ = true;
 }
@@ -327,6 +360,7 @@ void WaylandApp::handleInputResult(const InputResult& res) {
     }
 }
 
+// Привязывает нужные Wayland-глобалы (compositor, shm, wlr-layer-shell, seat).
 void WaylandApp::onRegistryGlobal(void* data, wl_registry* reg, uint32_t name, const char* iface, uint32_t ver) {
     auto* self = static_cast<WaylandApp*>(data);
     std::string_view name_sv(iface);
@@ -351,8 +385,10 @@ void WaylandApp::onRegistryGlobal(void* data, wl_registry* reg, uint32_t name, c
     }
 }
 
+// Заглушка удаления Wayland-глобала.
 void WaylandApp::onRegistryRemove(void*, wl_registry*, uint32_t) {}
 
+// Создаёт обработчики мыши и клавиатуры, когда композитор объявляет их возможности.
 void WaylandApp::onSeatCapabilities(void* data, wl_seat* seat, uint32_t caps) {
     auto* self = static_cast<WaylandApp*>(data);
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !self->pointer_) {
@@ -386,30 +422,35 @@ void WaylandApp::onSeatCapabilities(void* data, wl_seat* seat, uint32_t caps) {
     }
 }
 
+// Заглушка имени seat.
 void WaylandApp::onSeatName(void*, wl_seat*, const char*) {}
 
+// Сохраняет поверхность под курсором и передаёт начальные координаты в InputController.
 void WaylandApp::onPointerEnter(void* data, wl_pointer*, uint32_t, wl_surface* surf, wl_fixed_t sx, wl_fixed_t sy) {
     auto* self = static_cast<WaylandApp*>(data);
     self->pointer_focus_ = surf;
     if (surf == self->overlay_surface_) {
-        auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->cfg_);
+        auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->niri_, self->cfg_);
         self->handleInputResult(res);
     }
 }
 
+// Сбрасывает ссылку на поверхность под курсором при выходе указателя.
 void WaylandApp::onPointerLeave(void* data, wl_pointer*, uint32_t, wl_surface* surf) {
     auto* self = static_cast<WaylandApp*>(data);
     if (self->pointer_focus_ == surf) self->pointer_focus_ = nullptr;
 }
 
+// Передаёт движение курсора по overlay в InputController.
 void WaylandApp::onPointerMotion(void* data, wl_pointer*, uint32_t, wl_fixed_t sx, wl_fixed_t sy) {
     auto* self = static_cast<WaylandApp*>(data);
     if (self->pointer_focus_ == self->overlay_surface_) {
-        auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->cfg_);
+        auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->niri_, self->cfg_);
         self->handleInputResult(res);
     }
 }
 
+// Обрабатывает клик по нижнему триггеру (открывает карту) или по overlay.
 void WaylandApp::onPointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button, uint32_t state) {
     auto* self = static_cast<WaylandApp*>(data);
     bool pressed = (state == WL_POINTER_BUTTON_STATE_PRESSED);
@@ -418,11 +459,12 @@ void WaylandApp::onPointerButton(void* data, wl_pointer*, uint32_t, uint32_t, ui
         return;
     }
     if (self->pointer_focus_ == self->overlay_surface_) {
-        auto res = self->input_.onPointerButton(button, pressed, self->layout_, self->niri_, self->cfg_);
+        auto res = self->input_.onPointerButton(button, pressed, self->mods_, self->layout_, self->niri_, self->cfg_);
         self->handleInputResult(res);
     }
 }
 
+// Накапливает дельты горизонтального/вертикального скролла до события wl_pointer::frame.
 void WaylandApp::onPointerAxis(void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value) {
     auto* self = static_cast<WaylandApp*>(data);
     if (self->pointer_focus_ != self->overlay_surface_) return;
@@ -432,21 +474,24 @@ void WaylandApp::onPointerAxis(void* data, wl_pointer*, uint32_t, uint32_t axis,
     self->has_pending_axis_ = true;
 }
 
+// Применяет накопленные за кадр дельты скролла в InputController.
 void WaylandApp::onPointerFrame(void* data, wl_pointer*) {
     auto* self = static_cast<WaylandApp*>(data);
     if (!self->has_pending_axis_) return;
     auto res = self->input_.onScroll(
-        self->pending_axis_x_, self->pending_axis_y_, self->shift_held_, self->layout_, self->cfg_);
+        self->pending_axis_x_, self->pending_axis_y_, self->mods_.shift, self->layout_, self->cfg_);
     self->pending_axis_x_ = 0.0;
     self->pending_axis_y_ = 0.0;
     self->has_pending_axis_ = false;
     self->handleInputResult(res);
 }
 
+// Заглушки вспомогательных событий оси колеса.
 void WaylandApp::onPointerAxisSource(void*, wl_pointer*, uint32_t) {}
 void WaylandApp::onPointerAxisStop(void*, wl_pointer*, uint32_t, uint32_t) {}
 void WaylandApp::onPointerAxisDiscrete(void*, wl_pointer*, uint32_t, int32_t) {}
 
+// Загружает XKB-раскладку клавиатуры, переданную композитором.
 void WaylandApp::onKeyboardKeymap(void* data, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size) {
     auto* self = static_cast<WaylandApp*>(data);
     if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
@@ -467,27 +512,67 @@ void WaylandApp::onKeyboardKeymap(void* data, wl_keyboard*, uint32_t format, int
     self->xkb_state_ = self->xkb_keymap_ ? xkb_state_new(self->xkb_keymap_) : nullptr;
 }
 
+// Заглушка входа фокуса клавиатуры.
 void WaylandApp::onKeyboardEnter(void*, wl_keyboard*, uint32_t, wl_surface*, wl_array*) {}
-void WaylandApp::onKeyboardLeave(void*, wl_keyboard*, uint32_t, wl_surface*) {}
 
+// Сбрасывает все модификаторы при потере фокуса клавиатуры, чтобы клавиши не «залипали».
+void WaylandApp::onKeyboardLeave(void* data, wl_keyboard*, uint32_t, wl_surface*) {
+    auto* self = static_cast<WaylandApp*>(data);
+    self->mod_shift_ = false;
+    self->mod_ctrl_ = false;
+    self->mod_alt_ = false;
+    self->key_z_ = false;
+    self->key_x_ = false;
+    self->key_c_ = false;
+    self->updateMods();
+}
+
+// Единая точка обновления флагов модификаторов (Shift/Ctrl/Alt + тестовые Z/X/C).
+void WaylandApp::updateMods() {
+    mods_.shift = mod_shift_ || key_z_;
+    mods_.ctrl = mod_ctrl_ || key_x_;
+    mods_.alt = mod_alt_ || key_c_;
+    auto res = input_.onModifiersChanged(mods_, layout_, niri_);
+    handleInputResult(res);
+}
+
+// Обрабатывает нажатие/отпускание клавиши (тестовые Z/X/C по scancode и остальные через XKB).
 void WaylandApp::onKeyboardKey(void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t key, uint32_t state) {
     auto* self = static_cast<WaylandApp*>(data);
-    if (!self->visible_ || !self->xkb_state_) return;
-    xkb_keysym_t sym = xkb_state_key_get_one_sym(self->xkb_state_, key + 8);
+    if (!self->visible_) return;
     bool pressed = (state == WL_KEYBOARD_KEY_STATE_PRESSED);
+
+    // Тестовая раскладка модификаторов по физическим scancode (не зависит от раскладки us/ru):
+    // Z = App (приложение), X = Row (строка), C = Multi (мультивыбор).
+    if (key == KEY_Z || key == KEY_X || key == KEY_C) {
+        if (key == KEY_Z) self->key_z_ = pressed;
+        if (key == KEY_X) self->key_x_ = pressed;
+        if (key == KEY_C) self->key_c_ = pressed;
+        self->updateMods();
+        return;
+    }
+
+    if (!self->xkb_state_) return;
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(self->xkb_state_, key + 8);
     auto res = self->input_.onKey(sym, pressed, self->layout_, self->niri_, self->cfg_);
     self->handleInputResult(res);
 }
 
+// Обновляет состояние модификаторов Shift/Ctrl/Alt от XKB.
 void WaylandApp::onKeyboardModifiers(void* data, wl_keyboard*, uint32_t, uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
     auto* self = static_cast<WaylandApp*>(data);
     if (!self->xkb_state_) return;
     xkb_state_update_mask(self->xkb_state_, depressed, latched, locked, 0, 0, group);
-    self->shift_held_ = xkb_state_mod_name_is_active(self->xkb_state_, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0;
+    self->mod_shift_ = xkb_state_mod_name_is_active(self->xkb_state_, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0;
+    self->mod_ctrl_ = xkb_state_mod_name_is_active(self->xkb_state_, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0;
+    self->mod_alt_ = xkb_state_mod_name_is_active(self->xkb_state_, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0;
+    self->updateMods();
 }
 
+// Заглушка параметров автоповтора клавиш.
 void WaylandApp::onKeyboardRepeatInfo(void*, wl_keyboard*, int32_t, int32_t) {}
 
+// Подтверждает размер overlay-поверхности от композитора и рисует первый кадр.
 void WaylandApp::onOverlayConfigure(void* data, zwlr_layer_surface_v1* ls, uint32_t serial, uint32_t w, uint32_t h) {
     auto* self = static_cast<WaylandApp*>(data);
     zwlr_layer_surface_v1_ack_configure(ls, serial);
@@ -498,22 +583,24 @@ void WaylandApp::onOverlayConfigure(void* data, zwlr_layer_surface_v1* ls, uint3
     self->redrawIfNeeded();
 }
 
+// Закрывает карту, если композитор принудительно закрыл overlay-поверхность.
 void WaylandApp::onOverlayClosed(void* data, zwlr_layer_surface_v1*) {
     auto* self = static_cast<WaylandApp*>(data);
     self->hide();
 }
 
-void WaylandApp::onTriggerConfigure(void* data, zwlr_layer_surface_v1* ls, uint32_t serial, uint32_t w, uint32_t h) {
+// Подтверждает размер нижней полоски-триггера и создаёт для неё прозрачный буфер.
+void WaylandApp::onTriggerConfigure(void* data, zwlr_layer_surface_v1* ls, uint32_t serial, uint32_t w, uint32_t) {
     auto* self = static_cast<WaylandApp*>(data);
     zwlr_layer_surface_v1_ack_configure(ls, serial);
     if (w > 0) {
         self->width_ = static_cast<int>(w);
         self->trigger_w_ = static_cast<int>(w);
     }
-    if (h > 0 && self->width_ <= 0) self->height_ = static_cast<int>(h);
     self->paintTriggerBuffer();
 }
 
+// Заглушка закрытия триггера.
 void WaylandApp::onTriggerClosed(void*, zwlr_layer_surface_v1*) {}
 
 } // namespace tabmgr

@@ -169,15 +169,15 @@ WorkspaceRow buildWorkspaceRow(
     int side_k = std::max(0, cfg.visible_side_cards);
     int total_tiled = static_cast<int>(all_tiled_cards.size());
 
-    // Если во вьюпорте 2+ окна (например, два по 50%), сумма их ширин + зазоры (card_gap)
-    // превышает viewport_w. Пропорционально поджимаем ширину карточек во вьюпорте,
-    // чтобы они вместе с зазорами ровно помещались в рамку вьюпорта пиксель в пиксель.
+    // Поджимаем карточки на величину внутренних зазоров ТОЛЬКО если без зазоров они реально
+    // помещаются во вьюпорт (например, 50%+50% или 33%+33%+33%).
+    // Случай 50%+100% (sum_w=288 > viewport_w=192) НЕ сжимаем — правое окно честно торчит за рамкой.
     if (vp_indices.size() >= 2 && !all_tiled_cards.empty()) {
         int sum_w = 0;
         for (int idx : vp_indices) sum_w += all_tiled_cards[idx].width;
         int gaps_w = static_cast<int>(vp_indices.size() - 1) * cfg.card_gap;
         int target_sum = viewport_w - gaps_w;
-        if (sum_w > target_sum && target_sum > static_cast<int>(vp_indices.size()) * 16) {
+        if (sum_w <= viewport_w + 4 && sum_w > target_sum && target_sum > static_cast<int>(vp_indices.size()) * 16) {
             int assigned = 0;
             for (size_t i = 0; i < vp_indices.size(); ++i) {
                 int idx = vp_indices[i];
@@ -221,11 +221,17 @@ WorkspaceRow buildWorkspaceRow(
         sliced_tiled.push_back(rc);
     }
 
-    // Выравнивание строго относительно center_idx (при scroll_step == 0 это всегда first_vp).
+    // Выравнивание относительно center_idx.
+    // При scroll_step == 0 учитываем реальное смещение камеры внутри first_vp (view_left - x_start):
+    // например, когда слева видна правая половина 100%-го VS Code, а справа весь 50%-й Foot.
     for (const auto& rc : sliced_tiled) {
         if (rc.orig_col_idx - 1 < center_idx) {
             row.left_width += rc.width + cfg.card_gap;
         }
+    }
+    if (scroll_step == 0 && !bounds.empty() && first_vp >= 0 && first_vp < static_cast<int>(bounds.size())) {
+        int intra_offset = std::max(0, view_left - bounds[first_vp].x_start);
+        row.left_width += intra_offset;
     }
 
     row.cards = std::move(sliced_tiled);

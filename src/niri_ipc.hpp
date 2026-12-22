@@ -1,11 +1,14 @@
 #pragma once
 
+#include "app_info.hpp"
 #include "config.hpp"
 #include "window_card.hpp"
 #include "workspace_row.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -37,9 +40,19 @@ public:
     bool focusWindow(uint64_t id);
     bool focusWorkspace(int idx);
     bool closeWindow(uint64_t id);
+    bool toggleWindowFloating(uint64_t id);
+    bool fullscreenWindow(uint64_t id);
+    bool setWindowWidthProportion(uint64_t id, double proportion);
     bool moveWindowToWorkspace(uint64_t win_id, int target_ws_idx, bool focus = false);
     bool moveColumnToIndex(int col_idx);
     bool consumeOrExpelWindowRight(uint64_t win_id);
+
+    // Возвращает существующий AppInfo по app_id или создаёт новый (связь 1:N с WindowCard).
+    AppInfo* getOrCreateApp(const std::string& app_id);
+    // Привязывает card.app к соответствующему AppInfo.
+    void attachApp(WindowCard& card);
+    // Перечитывает текущий снимок столов и окон из $NIRI_SOCKET (нужно после группового переноса).
+    void refreshSnapshot();
 
     // Комплексный перенос окна на другой стол/колонку с восстановлением вьюпорта
     void moveWindowToWorkspaceAndColumn(
@@ -62,6 +75,7 @@ private:
 
     std::vector<WindowCard> windows_;
     std::vector<WorkspaceInfo> workspaces_;
+    std::unordered_map<std::string, std::unique_ptr<AppInfo>> apps_;
 };
 
 } // namespace tabmgr

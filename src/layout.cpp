@@ -84,7 +84,9 @@ void MapLayout::rebuild(
         w.is_peek = false;
     }
 
-    int scroll_px = static_cast<int>(std::lround(vertical_scroll_row * row_step));
+    double max_row = maxScrollRow(cfg);
+    double clamped_vscroll = std::max(0.0, std::min(max_row, vertical_scroll_row));
+    int scroll_px = static_cast<int>(std::lround(clamped_vscroll * row_step));
     int center_top = scroll_px + l.peek_height;
     int center_bottom = center_top + l.visible_rows * row_step - l.row_gap;
 

@@ -78,6 +78,7 @@ NiriIpc::~NiriIpc() {
     disconnect();
 }
 
+// Закрывает сокет потока событий Niri и очищает буфер чтения.
 void NiriIpc::disconnect() {
     if (event_fd_ >= 0) {
         ::close(event_fd_);
@@ -95,22 +96,7 @@ bool NiriIpc::connect() {
     }
 
     // Начальный синхронный снимок окон и воркспейсов
-    nlohmann::json reply;
-    if (sendRequest("Workspaces", &reply) && reply.contains("Ok") && reply["Ok"].contains("Workspaces")) {
-        workspaces_.clear();
-        for (const auto& item : reply["Ok"]["Workspaces"]) {
-            workspaces_.push_back(parseWorkspace(item));
-        }
-        sortWorkspaces();
-    }
-    if (sendRequest("Windows", &reply) && reply.contains("Ok") && reply["Ok"].contains("Windows")) {
-        windows_.clear();
-        for (const auto& item : reply["Ok"]["Windows"]) {
-            WindowCard card;
-            card.updateFromJson(item);
-            windows_.push_back(std::move(card));
-        }
-    }
+    refreshSnapshot();
 
     // Подписка на постоянный EventStream
     int fd = connectUnixSocket(socket_path_, false);
@@ -221,125 +207,156 @@ void NiriIpc::sortWorkspaces() {
 bool NiriIpc::applyEvent(const nlohmann::json& ev) {
     if (!ev.is_object()) return false;
 
-    if (ev.contains("WorkspacesChanged")) {
-        const auto& list = ev["WorkspacesChanged"]["workspaces"];
-        workspaces_.clear();
-        for (const auto& item : list) {
-            workspaces_.push_back(parseWorkspace(item));
-        }
-        sortWorkspaces();
-        return true;
-    }
-
-    if (ev.contains("WorkspaceActivated")) {
-        const auto& data = ev["WorkspaceActivated"];
-        uint64_t id = data.value("id", uint64_t{0});
-        bool focused = data.value("focused", false);
-        std::string target_output;
-        for (const auto& ws : workspaces_) {
-            if (ws.id == id) target_output = ws.output;
-        }
-        for (auto& ws : workspaces_) {
-            if (ws.output == target_output) ws.is_active = (ws.id == id);
-            if (focused) ws.is_focused = (ws.id == id);
-        }
-        return true;
-    }
-
-    if (ev.contains("WorkspaceActiveWindowChanged")) {
-        const auto& data = ev["WorkspaceActiveWindowChanged"];
-        uint64_t ws_id = data.value("workspace_id", uint64_t{0});
-        uint64_t win_id = 0;
-        if (data.contains("active_window_id") && data["active_window_id"].is_number_unsigned()) {
-            win_id = data["active_window_id"].get<uint64_t>();
-        }
-        for (auto& ws : workspaces_) {
-            if (ws.id == ws_id) {
-                ws.active_window_id = win_id;
-                return true;
+    try {
+        if (ev.contains("WorkspacesChanged") && ev["WorkspacesChanged"].is_object()) {
+            const auto& list = ev["WorkspacesChanged"].value("workspaces", nlohmann::json::array());
+            if (!list.is_array()) return false;
+            workspaces_.clear();
+            for (const auto& item : list) {
+                if (item.is_object()) workspaces_.push_back(parseWorkspace(item));
             }
+            sortWorkspaces();
+            return true;
         }
-        return false;
-    }
 
-    if (ev.contains("WindowsChanged")) {
-        const auto& list = ev["WindowsChanged"]["windows"];
-        windows_.clear();
-        for (const auto& item : list) {
-            WindowCard card;
-            card.updateFromJson(item);
-            windows_.push_back(std::move(card));
-        }
-        return true;
-    }
-
-    if (ev.contains("WindowOpenedOrChanged")) {
-        const auto& item = ev["WindowOpenedOrChanged"]["window"];
-        uint64_t id = item.value("id", uint64_t{0});
-        auto it = std::find_if(windows_.begin(), windows_.end(), [id](const WindowCard& w) {
-            return w.id == id;
-        });
-        if (it != windows_.end()) {
-            it->updateFromJson(item);
-        } else {
-            WindowCard card;
-            card.updateFromJson(item);
-            windows_.push_back(std::move(card));
-        }
-        return true;
-    }
-
-    if (ev.contains("WindowClosed")) {
-        uint64_t id = ev["WindowClosed"].value("id", uint64_t{0});
-        auto old_size = windows_.size();
-        windows_.erase(std::remove_if(windows_.begin(), windows_.end(), [id](const WindowCard& w) {
-            return w.id == id;
-        }), windows_.end());
-        return windows_.size() != old_size;
-    }
-
-    if (ev.contains("WindowFocusChanged")) {
-        uint64_t id = 0;
-        const auto& field = ev["WindowFocusChanged"]["id"];
-        if (field.is_number_unsigned()) id = field.get<uint64_t>();
-        for (auto& w : windows_) {
-            w.is_focused = (w.id == id);
-        }
-        return true;
-    }
-
-    if (ev.contains("WindowFocusTimestampChanged")) {
-        const auto& data = ev["WindowFocusTimestampChanged"];
-        uint64_t id = data.value("id", uint64_t{0});
-        uint64_t ts_ns = 0;
-        if (data.contains("focus_timestamp") && data["focus_timestamp"].is_object()) {
-            const auto& ts = data["focus_timestamp"];
-            ts_ns = ts.value("secs", uint64_t{0}) * 1000000000ULL + ts.value("nanos", uint64_t{0});
-        }
-        for (auto& w : windows_) {
-            if (w.id == id) {
-                w.focus_timestamp_ns = ts_ns;
-                return true;
+        if (ev.contains("WorkspaceActivated") && ev["WorkspaceActivated"].is_object()) {
+            const auto& data = ev["WorkspaceActivated"];
+            uint64_t id = data.value("id", uint64_t{0});
+            bool focused = data.value("focused", false);
+            std::string target_output;
+            for (const auto& ws : workspaces_) {
+                if (ws.id == id) target_output = ws.output;
             }
+            for (auto& ws : workspaces_) {
+                if (ws.output == target_output) ws.is_active = (ws.id == id);
+                if (focused) ws.is_focused = (ws.id == id);
+            }
+            return true;
         }
-        return false;
-    }
 
-    if (ev.contains("WindowLayoutsChanged")) {
-        const auto& changes = ev["WindowLayoutsChanged"]["changes"];
-        bool any = false;
-        for (const auto& pair : changes) {
-            if (!pair.is_array() || pair.size() < 2) continue;
-            uint64_t id = pair[0].get<uint64_t>();
-            for (auto& w : windows_) {
-                if (w.id == id) {
-                    w.updateLayoutFromJson(pair[1]);
-                    any = true;
-                    break;
+        if (ev.contains("WorkspaceActiveWindowChanged") && ev["WorkspaceActiveWindowChanged"].is_object()) {
+            const auto& data = ev["WorkspaceActiveWindowChanged"];
+            uint64_t ws_id = data.value("workspace_id", uint64_t{0});
+            uint64_t win_id = 0;
+            if (data.contains("active_window_id") && data["active_window_id"].is_number_unsigned()) {
+                win_id = data["active_window_id"].get<uint64_t>();
+            }
+            for (auto& ws : workspaces_) {
+                if (ws.id == ws_id) {
+                    ws.active_window_id = win_id;
+                    return true;
                 }
             }
+            return false;
         }
-        return any;
+
+        if (ev.contains("WindowsChanged") && ev["WindowsChanged"].is_object()) {
+            const auto& list = ev["WindowsChanged"].value("windows", nlohmann::json::array());
+            if (!list.is_array()) return false;
+            std::unordered_map<uint64_t, std::optional<Color>> saved_colors;
+            for (const auto& w : windows_) {
+                if (w.custom_color.has_value()) saved_colors[w.id] = w.custom_color;
+            }
+            windows_.clear();
+            for (const auto& item : list) {
+                if (!item.is_object()) continue;
+                WindowCard card;
+                card.updateFromJson(item);
+                if (auto it = saved_colors.find(card.id); it != saved_colors.end()) {
+                    card.custom_color = it->second;
+                }
+                attachApp(card);
+                windows_.push_back(std::move(card));
+            }
+            return true;
+        }
+
+        if (ev.contains("WindowOpenedOrChanged") && ev["WindowOpenedOrChanged"].is_object() &&
+            ev["WindowOpenedOrChanged"].contains("window") && ev["WindowOpenedOrChanged"]["window"].is_object()) {
+            const auto& item = ev["WindowOpenedOrChanged"]["window"];
+            uint64_t id = item.value("id", uint64_t{0});
+            auto it = std::find_if(windows_.begin(), windows_.end(), [id](const WindowCard& w) {
+                return w.id == id;
+            });
+            if (it != windows_.end()) {
+                it->updateFromJson(item);
+                attachApp(*it);
+            } else {
+                WindowCard card;
+                card.updateFromJson(item);
+                attachApp(card);
+                windows_.push_back(std::move(card));
+            }
+            return true;
+        }
+
+        if (ev.contains("WindowClosed") && ev["WindowClosed"].is_object()) {
+            uint64_t id = ev["WindowClosed"].value("id", uint64_t{0});
+            auto old_size = windows_.size();
+            windows_.erase(std::remove_if(windows_.begin(), windows_.end(), [id](const WindowCard& w) {
+                return w.id == id;
+            }), windows_.end());
+            return windows_.size() != old_size;
+        }
+
+        if (ev.contains("WindowFocusChanged") && ev["WindowFocusChanged"].is_object()) {
+            uint64_t id = 0;
+            if (ev["WindowFocusChanged"].contains("id") && ev["WindowFocusChanged"]["id"].is_number_unsigned()) {
+                id = ev["WindowFocusChanged"]["id"].get<uint64_t>();
+            }
+            uint64_t focused_ws_id = 0;
+            for (auto& w : windows_) {
+                w.is_focused = (w.id == id);
+                if (w.is_focused) focused_ws_id = w.workspace_id;
+            }
+            // Сразу синхронизируем active_window_id стола, чтобы вьюпорт и бирюзовая рамка не разъезжались.
+            if (focused_ws_id != 0) {
+                for (auto& ws : workspaces_) {
+                    if (ws.id == focused_ws_id) {
+                        ws.active_window_id = id;
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+
+        if (ev.contains("WindowFocusTimestampChanged") && ev["WindowFocusTimestampChanged"].is_object()) {
+            const auto& data = ev["WindowFocusTimestampChanged"];
+            uint64_t id = data.value("id", uint64_t{0});
+            uint64_t ts_ns = 0;
+            if (data.contains("focus_timestamp") && data["focus_timestamp"].is_object()) {
+                const auto& ts = data["focus_timestamp"];
+                ts_ns = ts.value("secs", uint64_t{0}) * 1000000000ULL + ts.value("nanos", uint64_t{0});
+            }
+            for (auto& w : windows_) {
+                if (w.id == id) {
+                    w.focus_timestamp_ns = ts_ns;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (ev.contains("WindowLayoutsChanged") && ev["WindowLayoutsChanged"].is_object()) {
+            const auto& changes = ev["WindowLayoutsChanged"].value("changes", nlohmann::json::array());
+            if (!changes.is_array()) return false;
+            bool any = false;
+            for (const auto& pair : changes) {
+                if (!pair.is_array() || pair.size() < 2 || !pair[0].is_number_unsigned() || !pair[1].is_object()) continue;
+                uint64_t id = pair[0].get<uint64_t>();
+                for (auto& w : windows_) {
+                    if (w.id == id) {
+                        w.updateLayoutFromJson(pair[1]);
+                        any = true;
+                        break;
+                    }
+                }
+            }
+            return any;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "[niri] Event apply error: " << e.what() << "\n";
     }
 
     return false;
@@ -380,18 +397,95 @@ const WindowCard* NiriIpc::findWindowById(uint64_t id) const {
     return nullptr;
 }
 
+// Переводит фокус Niri на окно с указанным id.
 bool NiriIpc::focusWindow(uint64_t id) {
     return sendAction({{"FocusWindow", {{"id", id}}}});
 }
 
+// Переключает Niri на рабочий стол с указанным индексом.
 bool NiriIpc::focusWorkspace(int idx) {
     return sendAction({{"FocusWorkspace", {{"reference", {{"Index", idx}}}}}});
 }
 
+// Синхронно перечитывает списки воркспейсов и окон из $NIRI_SOCKET.
+void NiriIpc::refreshSnapshot() {
+    nlohmann::json reply;
+    try {
+        if (sendRequest("Workspaces", &reply) &&
+            reply.is_object() && reply.contains("Ok") && reply["Ok"].is_object() &&
+            reply["Ok"].contains("Workspaces") && reply["Ok"]["Workspaces"].is_array()) {
+            workspaces_.clear();
+            for (const auto& item : reply["Ok"]["Workspaces"]) {
+                if (item.is_object()) workspaces_.push_back(parseWorkspace(item));
+            }
+            sortWorkspaces();
+        }
+        if (sendRequest("Windows", &reply) &&
+            reply.is_object() && reply.contains("Ok") && reply["Ok"].is_object() &&
+            reply["Ok"].contains("Windows") && reply["Ok"]["Windows"].is_array()) {
+            std::unordered_map<uint64_t, std::optional<Color>> saved_colors;
+            for (const auto& w : windows_) {
+                if (w.custom_color.has_value()) saved_colors[w.id] = w.custom_color;
+            }
+            windows_.clear();
+            for (const auto& item : reply["Ok"]["Windows"]) {
+                if (!item.is_object()) continue;
+                WindowCard card;
+                card.updateFromJson(item);
+                if (auto it = saved_colors.find(card.id); it != saved_colors.end()) {
+                    card.custom_color = it->second;
+                }
+                attachApp(card);
+                windows_.push_back(std::move(card));
+            }
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "[niri] Snapshot parse error: " << e.what() << "\n";
+    }
+}
+
+// Возвращает существующий AppInfo для app_id или создаёт новый (1 на программу).
+AppInfo* NiriIpc::getOrCreateApp(const std::string& app_id) {
+    const std::string key = app_id.empty() ? "__unknown__" : app_id;
+    auto it = apps_.find(key);
+    if (it != apps_.end()) return it->second.get();
+    auto inserted = apps_.emplace(key, std::make_unique<AppInfo>(app_id));
+    return inserted.first->second.get();
+}
+
+// Связывает окно WindowCard с общим объектом программы AppInfo.
+void NiriIpc::attachApp(WindowCard& card) {
+    card.app = getOrCreateApp(card.app_id);
+}
+
+// Отправляет в Niri мягкое закрытие окна (CloseWindow).
 bool NiriIpc::closeWindow(uint64_t id) {
     return sendAction({{"CloseWindow", {{"id", id}}}});
 }
 
+// Переключает окно между плавающим и тайловым режимом.
+bool NiriIpc::toggleWindowFloating(uint64_t id) {
+    return sendAction({{"ToggleWindowFloating", {{"id", id}}}});
+}
+
+// Переключает полноэкранный режим для выбранного окна.
+bool NiriIpc::fullscreenWindow(uint64_t id) {
+    return sendAction({{"FullscreenWindow", {{"id", id}}}});
+}
+
+// Задаёт ширину колонки выбранного окна в долях экрана (10%..100%) и возвращает фокус обратно.
+bool NiriIpc::setWindowWidthProportion(uint64_t id, double proportion) {
+    uint64_t prev_active = activeWindowId();
+    int pct = std::max(10, std::min(100, static_cast<int>(std::lround(proportion * 100.0))));
+    focusWindow(id);
+    bool ok = sendAction({{"SetColumnWidth", {{"change", {{"SetProportion", static_cast<double>(pct)}}}}}});
+    if (prev_active != 0 && prev_active != id) {
+        focusWindow(prev_active);
+    }
+    return ok;
+}
+
+// Переносит окно на другой рабочий стол по индексу (с флагом переключения фокуса).
 bool NiriIpc::moveWindowToWorkspace(uint64_t win_id, int target_ws_idx, bool focus) {
     return sendAction({
         {"MoveWindowToWorkspace", {
@@ -402,10 +496,12 @@ bool NiriIpc::moveWindowToWorkspace(uint64_t win_id, int target_ws_idx, bool foc
     });
 }
 
+// Перемещает текущую активную колонку на указанный индекс (1-based).
 bool NiriIpc::moveColumnToIndex(int col_idx) {
     return sendAction({{"MoveColumnToIndex", {{"index", col_idx}}}});
 }
 
+// Выталкивает окно из стека в отдельную колонку справа (или поглощает вправо).
 bool NiriIpc::consumeOrExpelWindowRight(uint64_t win_id) {
     return sendAction({{"ConsumeOrExpelWindowRight", {{"id", win_id}}}});
 }

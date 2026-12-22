@@ -23,6 +23,7 @@ void onSignal(int) {
 
 } // namespace
 
+// Точка входа демона niri-tab-manager: инициализирует модули и крутит главный цикл poll().
 int main() {
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);

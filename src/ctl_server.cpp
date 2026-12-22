@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -14,7 +15,7 @@ CtlServer::~CtlServer() {
     stop();
 }
 
-// Возвращает путь к UNIX-сокету управления ($XDG_RUNTIME_DIR/niri-tab-manager.sock).
+// Возвращает путь к UNIX-сокету управления ($XDG_RUNTIME_DIR/niri-tab-manager.sock, иначе /tmp/niri-tab-manager.sock).
 std::string CtlServer::defaultSocketPath() {
     if (const char* xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && *xdg) {
         return std::string(xdg) + "/niri-tab-manager.sock";
@@ -23,11 +24,31 @@ std::string CtlServer::defaultSocketPath() {
 }
 
 // Создаёт и начинает слушать неблокирующий UNIX-сокет управления.
+// Если на пути уже слушает живой экземпляр демона — возвращает false и не затирает сокет.
 bool CtlServer::start(const std::string& path) {
     stop();
     if (path.empty() || path.size() >= sizeof(sockaddr_un::sun_path)) return false;
 
-    ::unlink(path.c_str());
+    // Проверка на уже запущенный экземпляр (защита от дублей)
+    int probe = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (probe >= 0) {
+        sockaddr_un probe_addr{};
+        probe_addr.sun_family = AF_UNIX;
+        std::strncpy(probe_addr.sun_path, path.c_str(), sizeof(probe_addr.sun_path) - 1);
+        if (::connect(probe, reinterpret_cast<sockaddr*>(&probe_addr), sizeof(probe_addr)) == 0) {
+            ::close(probe);
+            std::cerr << "[ctl] Another instance is already running at " << path << "\n";
+            return false;
+        }
+        int err = errno;
+        ::close(probe);
+        if (err == ECONNREFUSED || err == ENOENT) {
+            ::unlink(path.c_str());
+        } else {
+            std::cerr << "[ctl] Cannot probe socket " << path << ": " << std::strerror(err) << "\n";
+            return false;
+        }
+    }
 
     int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return false;
@@ -70,15 +91,29 @@ void CtlServer::acceptAndHandle(const CommandHandler& handler) {
     if (listen_fd_ < 0) return;
 
     while (true) {
-        int client = ::accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
+        int client = ::accept4(listen_fd_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (client < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             if (errno == EINTR) continue;
             break;
         }
 
+        // Разрешаем команды только от того же пользователя.
+        ucred cred{};
+        socklen_t cred_len = sizeof(cred);
+        if (::getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 || cred.uid != ::getuid()) {
+            ::close(client);
+            continue;
+        }
+
         char buf[512];
         ssize_t n = ::read(client, buf, sizeof(buf) - 1);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            pollfd pfd{client, POLLIN, 0};
+            if (::poll(&pfd, 1, 50) > 0 && (pfd.revents & POLLIN)) {
+                n = ::read(client, buf, sizeof(buf) - 1);
+            }
+        }
         if (n > 0) {
             buf[n] = '\0';
             std::string cmd(buf);
