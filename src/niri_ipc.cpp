@@ -1,10 +1,15 @@
 #include "niri_ipc.hpp"
+#include "paths.hpp"
+#include "string_util.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -33,6 +38,10 @@ int connectUnixSocket(const std::string& path, bool nonblocking) {
     if (nonblocking) {
         int flags = ::fcntl(fd, F_GETFL, 0);
         if (flags >= 0) ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    } else {
+        timeval tv{2, 0}; // Таймаут 2 сек на блокирующий IPC-запрос, чтобы демон не завис навечно.
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     }
     return fd;
 }
@@ -95,6 +104,9 @@ bool NiriIpc::connect() {
         return false;
     }
 
+    // Загружаем сохранённые цвета программ до первого снимка окон
+    loadAppColors();
+
     // Начальный синхронный снимок окон и воркспейсов
     refreshSnapshot();
 
@@ -126,9 +138,10 @@ bool NiriIpc::sendRequest(const nlohmann::json& req, nlohmann::json* reply) {
         return false;
     }
 
+    constexpr size_t kMaxRespBytes = 8 * 1024 * 1024;
     std::string resp;
     char buf[4096];
-    while (true) {
+    while (resp.size() < kMaxRespBytes) {
         ssize_t n = ::read(fd, buf, sizeof(buf));
         if (n > 0) {
             resp.append(buf, static_cast<size_t>(n));
@@ -161,10 +174,11 @@ bool NiriIpc::sendAction(const nlohmann::json& action) {
 bool NiriIpc::processEvents() {
     if (event_fd_ < 0) return false;
 
+    constexpr size_t kMaxEventBuf = 8 * 1024 * 1024;
     char buf[8192];
     bool changed = false;
 
-    while (true) {
+    while (read_buf_.size() < kMaxEventBuf) {
         ssize_t n = ::read(event_fd_, buf, sizeof(buf));
         if (n > 0) {
             read_buf_.append(buf, static_cast<size_t>(n));
@@ -177,6 +191,11 @@ bool NiriIpc::processEvents() {
             disconnect();
             return changed;
         }
+    }
+    if (read_buf_.size() >= kMaxEventBuf && read_buf_.find('\n') == std::string::npos) {
+        std::cerr << "[niri] EventStream buffer overflow (>8 MiB without newline), reconnecting\n";
+        disconnect();
+        return changed;
     }
 
     size_t pos = 0;
@@ -193,6 +212,28 @@ bool NiriIpc::processEvents() {
     }
 
     return changed;
+}
+
+// Пересобирает список windows_, сохраняя локальные custom_color и is_fullscreen по id.
+void NiriIpc::replaceWindowsList(const nlohmann::json& list) {
+    std::unordered_map<uint64_t, std::optional<Color>> saved_colors;
+    std::unordered_map<uint64_t, bool> saved_fs;
+    for (const auto& w : windows_) {
+        if (w.custom_color.has_value()) saved_colors[w.id] = w.custom_color;
+        if (w.is_fullscreen) saved_fs[w.id] = true;
+    }
+    windows_.clear();
+    for (const auto& item : list) {
+        if (!item.is_object()) continue;
+        WindowCard card;
+        card.updateFromJson(item);
+        if (auto it = saved_colors.find(card.id); it != saved_colors.end()) {
+            card.custom_color = it->second;
+        }
+        if (saved_fs.count(card.id) > 0) card.is_fullscreen = true;
+        attachApp(card);
+        windows_.push_back(std::move(card));
+    }
 }
 
 // Сортирует рабочие столы по монитору (output) и индексу (idx).
@@ -253,21 +294,7 @@ bool NiriIpc::applyEvent(const nlohmann::json& ev) {
         if (ev.contains("WindowsChanged") && ev["WindowsChanged"].is_object()) {
             const auto& list = ev["WindowsChanged"].value("windows", nlohmann::json::array());
             if (!list.is_array()) return false;
-            std::unordered_map<uint64_t, std::optional<Color>> saved_colors;
-            for (const auto& w : windows_) {
-                if (w.custom_color.has_value()) saved_colors[w.id] = w.custom_color;
-            }
-            windows_.clear();
-            for (const auto& item : list) {
-                if (!item.is_object()) continue;
-                WindowCard card;
-                card.updateFromJson(item);
-                if (auto it = saved_colors.find(card.id); it != saved_colors.end()) {
-                    card.custom_color = it->second;
-                }
-                attachApp(card);
-                windows_.push_back(std::move(card));
-            }
+            replaceWindowsList(list);
             return true;
         }
 
@@ -423,33 +450,87 @@ void NiriIpc::refreshSnapshot() {
         if (sendRequest("Windows", &reply) &&
             reply.is_object() && reply.contains("Ok") && reply["Ok"].is_object() &&
             reply["Ok"].contains("Windows") && reply["Ok"]["Windows"].is_array()) {
-            std::unordered_map<uint64_t, std::optional<Color>> saved_colors;
-            for (const auto& w : windows_) {
-                if (w.custom_color.has_value()) saved_colors[w.id] = w.custom_color;
-            }
-            windows_.clear();
-            for (const auto& item : reply["Ok"]["Windows"]) {
-                if (!item.is_object()) continue;
-                WindowCard card;
-                card.updateFromJson(item);
-                if (auto it = saved_colors.find(card.id); it != saved_colors.end()) {
-                    card.custom_color = it->second;
-                }
-                attachApp(card);
-                windows_.push_back(std::move(card));
-            }
+            replaceWindowsList(reply["Ok"]["Windows"]);
         }
     } catch (const std::exception& e) {
         std::cerr << "[niri] Snapshot parse error: " << e.what() << "\n";
     }
 }
 
+// Возвращает путь к app_colors.ini ($XDG_STATE_HOME/nirimap/app_colors.ini, иначе
+// $HOME/.local/state/nirimap/app_colors.ini, иначе "app_colors.ini").
+std::string NiriIpc::appColorsPath() {
+    return paths::defaultAppColorsPath();
+}
+
+// Загружает пользовательские цвета программ из app_colors.ini.
+void NiriIpc::loadAppColors(const std::string& path) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return;
+    auto fsize = std::filesystem::file_size(path, ec);
+    if (ec || fsize > 1024 * 1024) {
+        std::cerr << "[niri] App colors file too large or unreadable: " << path << "\n";
+        return;
+    }
+    std::ifstream file(path);
+    if (!file.is_open()) return;
+
+    std::string line;
+    while (std::getline(file, line)) {
+        line = strutil::trim(line);
+        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = strutil::trim(line.substr(0, eq));
+        std::string val = strutil::trim(line.substr(eq + 1));
+        if (key.empty() || !strutil::isValidHexColor(val)) continue;
+
+        Color col = Color::hex(val);
+        saved_app_colors_[key] = col;
+        if (auto it = apps_.find(key); it != apps_.end()) {
+            it->second->custom_color = col;
+        }
+    }
+}
+
+// Сохраняет пользовательские цвета всех программ в app_colors.ini.
+void NiriIpc::saveAppColors(const std::string& path) const {
+    std::unordered_map<std::string, Color> merged = saved_app_colors_;
+    for (const auto& [key, app] : apps_) {
+        if (app->custom_color.has_value()) merged[key] = *app->custom_color;
+        else merged.erase(key);
+    }
+
+    std::error_code ec;
+    std::filesystem::path p(path);
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+
+    std::ofstream out(path);
+    if (!out.is_open()) {
+        std::cerr << "[niri] Failed to save app colors to " << path << "\n";
+        return;
+    }
+
+    out << "# Пользовательские цвета программ (nirimap)\n";
+    for (const auto& [key, col] : merged) {
+        if (key.find('\n') != std::string::npos || key.find('\r') != std::string::npos ||
+            key.find('=') != std::string::npos) {
+            continue;
+        }
+        out << key << " = " << col.toHex() << "\n";
+    }
+}
+
 // Возвращает существующий AppInfo для app_id или создаёт новый (1 на программу).
 AppInfo* NiriIpc::getOrCreateApp(const std::string& app_id) {
-    const std::string key = app_id.empty() ? "__unknown__" : app_id;
+    const std::string key = app_id.empty() ? strutil::kUnknownAppKey : app_id;
     auto it = apps_.find(key);
     if (it != apps_.end()) return it->second.get();
-    auto inserted = apps_.emplace(key, std::make_unique<AppInfo>(app_id));
+    auto app = std::make_unique<AppInfo>(app_id);
+    if (auto cit = saved_app_colors_.find(key); cit != saved_app_colors_.end()) {
+        app->custom_color = cit->second;
+    }
+    auto inserted = apps_.emplace(key, std::move(app));
     return inserted.first->second.get();
 }
 
@@ -468,9 +549,18 @@ bool NiriIpc::toggleWindowFloating(uint64_t id) {
     return sendAction({{"ToggleWindowFloating", {{"id", id}}}});
 }
 
-// Переключает полноэкранный режим для выбранного окна.
+// Переключает полноэкранный режим для выбранного окна и обновляет локальный флаг is_fullscreen.
 bool NiriIpc::fullscreenWindow(uint64_t id) {
-    return sendAction({{"FullscreenWindow", {{"id", id}}}});
+    bool ok = sendAction({{"FullscreenWindow", {{"id", id}}}});
+    if (ok) {
+        for (auto& w : windows_) {
+            if (w.id == id) {
+                w.is_fullscreen = !w.is_fullscreen;
+                break;
+            }
+        }
+    }
+    return ok;
 }
 
 // Задаёт ширину колонки выбранного окна в долях экрана (10%..100%) и возвращает фокус обратно.
@@ -543,7 +633,7 @@ void NiriIpc::moveWindowToWorkspaceAndColumn(
     int target_tiled_count = 0;
     if (target_ws) {
         for (const auto& w : windows_) {
-            if (w.workspace_id == target_ws->id && !w.is_floating) ++target_tiled_count;
+            if (w.workspace_id == target_ws->id && w.col > 0) ++target_tiled_count;
         }
     }
     // В Niri MoveWindowToWorkspace вставляет окно справа от активной колонки целевого стола,
@@ -560,11 +650,12 @@ void NiriIpc::moveWindowToWorkspaceAndColumn(
     focusWindow(win_id);
     moveColumnToIndex(std::max(1, col_idx));
 
+    const LayoutConfig scaled_cfg = cfg.scaled();
     if (target_ws && target_orig_active != 0 &&
         target_orig_active != win_id && target_orig_active != effective_keep) {
         auto seq = computeViewportRestoreSequence(
             windows_, target_ws->id, target_orig_active, *current_win,
-            col_idx, true, monitor_width, cfg);
+            col_idx, true, monitor_width, scaled_cfg);
         for (uint64_t id : seq) focusWindow(id);
     }
 
@@ -573,7 +664,7 @@ void NiriIpc::moveWindowToWorkspaceAndColumn(
         if (keep_win) {
             auto seq = computeViewportRestoreSequence(
                 windows_, keep_win->workspace_id, effective_keep, *current_win,
-                col_idx, target_ws && target_ws->id == keep_win->workspace_id, monitor_width, cfg);
+                col_idx, target_ws && target_ws->id == keep_win->workspace_id, monitor_width, scaled_cfg);
             for (uint64_t id : seq) focusWindow(id);
         } else {
             focusWindow(effective_keep);

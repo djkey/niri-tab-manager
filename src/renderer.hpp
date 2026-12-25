@@ -23,14 +23,17 @@ public:
         const MapLayout& layout,
         const InputController& input,
         const Config& cfg);
+    // Прогревает fontconfig/Pango и маски SVG-иконок кругового меню при старте демона.
+    void warmup(const Config& cfg);
 
 private:
-    cairo_surface_t* getRadialIconMask(RadialAction act, bool alt_variant, int px);
-    void drawRadialIcon(cairo_t* cr, RadialAction act, double cx, double cy, double r, const Color& col, bool alt_variant);
+    cairo_surface_t* getActionIconMask(MenuAction act, bool alt_variant, int px);
+    void drawActionIcon(cairo_t* cr, MenuAction act, double cx, double cy, double r, const Color& col, bool alt_variant);
     void drawScrim(cairo_t* cr, const MapLayout& layout, const ThemeConfig& theme);
     void drawViewportSegments(cairo_t* cr, const MapLayout& layout, const Config& cfg);
-    void drawNewWsSlot(cairo_t* cr, const WorkspaceRow& row, const MapLayout& layout, const Config& cfg, bool hovered);
+    void drawNewWsSlot(cairo_t* cr, const WorkspaceRow& row, const MapLayout& layout, const Config& cfg, double hover_t);
     void drawRadialMenu(cairo_t* cr, const RadialMenu& menu, const Config& cfg);
+    void drawListMenu(cairo_t* cr, const ListMenu& menu, const Config& cfg);
     void drawRadialCenterText(cairo_t* cr, double cx, double cy, const std::string& text, const Config& cfg);
     void drawColorWheel(cairo_t* cr, const RadialMenu& menu, const Config& cfg);
     void drawSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& cfg);

@@ -1,7 +1,7 @@
 { pkgs ? import <nixpkgs> {} }:
 
 pkgs.mkShell {
-  name = "niri-tab-manager-dev";
+  name = "nirimap-dev";
 
   nativeBuildInputs = with pkgs; [
     cmake

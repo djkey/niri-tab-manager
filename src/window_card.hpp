@@ -41,6 +41,7 @@ public:
     uint64_t workspace_id = 0;
     bool is_focused = false;
     bool is_floating = false;
+    bool is_fullscreen = false; // Локальный трекинг (Niri 26.04 IPC пока не отдаёт is_fullscreen)
 
     // Позиция в scrolling layout Niri (0 = отсутствует, например floating)
     int col = 0;
@@ -66,10 +67,11 @@ public:
     CardState state = CardState::Normal;
     bool is_peek = false;
     bool is_hovered = false;
+    double hover_t = 0.0; // Плавный прогресс наведения 0.0..1.0 для анимации
     bool is_selected = false;
     bool is_dragging = false;
 
-    // Возвращает эффективный статус заморозки (окно OR программа).
+    // Возвращает актуальный статус заморозки процесса из /proc/<pid>/stat (SIGSTOP).
     bool effectiveFrozen() const;
     // Возвращает эффективный акцентный цвет (локальный у окна, иначе глобальный у AppInfo).
     std::optional<Color> effectiveCustomColor() const;

@@ -13,8 +13,9 @@ void MapLayout::rebuild(
     int mon_h,
     double vertical_scroll_row,
     std::unordered_map<uint64_t, int>& view_left_cache,
-    const std::unordered_map<uint64_t, int>& col_scroll_map) {
-    const auto& l = cfg.layout;
+    const std::unordered_map<uint64_t, int>& col_scroll_map,
+    const std::unordered_map<uint64_t, double>* row_slide_px) {
+    const LayoutConfig l = cfg.layout.scaled();
     monitor_w = mon_w;
     monitor_h = mon_h;
     viewport_w = static_cast<int>(std::lround(mon_w * l.scale_k));
@@ -46,13 +47,19 @@ void MapLayout::rebuild(
 
         // Без clamp в 0: если слева много широких окон (left_width > viewport_x),
         // крайние просто уходят за левый край экрана, а center_idx остаётся строго в центре (viewport_x).
-        row.spacer_x = viewport_x - row.left_width;
+        int slide_px = 0;
+        if (row_slide_px) {
+            if (auto sit = row_slide_px->find(ws.id); sit != row_slide_px->end()) {
+                slide_px = static_cast<int>(std::lround(sit->second));
+            }
+        }
+        row.spacer_x = viewport_x - row.left_width + slide_px;
 
         auto it = col_scroll_map.find(ws.id);
         int scroll_step = (it != col_scroll_map.end()) ? it->second : 0;
         row.is_shifted = (scroll_step != 0);
         if (!row.is_shifted) {
-            row.active_screen_x = viewport_x;
+            row.active_screen_x = viewport_x + slide_px;
         } else {
             row.active_screen_x.reset();
             int offset = 0;
@@ -182,11 +189,12 @@ DropTarget MapLayout::computeDropTarget(
     int source_ws_idx,
     int orig_slot_idx,
     const LayoutConfig& cfg) const {
+    const LayoutConfig l = cfg.scaled();
     DropTarget res;
     const WorkspaceRow* target = nullptr;
     for (const auto& row : rows) {
         if (row.opacity <= 0.01) continue;
-        if (py >= row.y - cfg.row_gap / 2 && py <= row.y + row.height + cfg.row_gap / 2) {
+        if (py >= row.y - l.row_gap / 2 && py <= row.y + row.height + l.row_gap / 2) {
             target = &row;
             break;
         }
@@ -201,7 +209,7 @@ DropTarget MapLayout::computeDropTarget(
 
     if (target->is_new_ws_row) {
         res.slot = 0;
-        res.indicator_x = target->spacer_x - cfg.drop_indicator_width / 2;
+        res.indicator_x = target->spacer_x - l.drop_indicator_width / 2;
         return res;
     }
 
@@ -215,7 +223,7 @@ DropTarget MapLayout::computeDropTarget(
         bounds.reserve(cards.size());
         for (const auto& rc : cards) {
             bounds.emplace_back(cur_x, cur_x + rc.width, cur_x + rc.width / 2);
-            cur_x += rc.width + cfg.card_gap;
+            cur_x += rc.width + l.card_gap;
         }
 
         if (px < std::get<2>(bounds.front())) {
@@ -223,7 +231,7 @@ DropTarget MapLayout::computeDropTarget(
             line_x = std::get<0>(bounds.front());
         } else if (px >= std::get<2>(bounds.back())) {
             slot = static_cast<int>(bounds.size());
-            line_x = std::get<1>(bounds.back()) + cfg.card_gap / 2;
+            line_x = std::get<1>(bounds.back()) + l.card_gap / 2;
         } else {
             for (size_t i = 1; i < bounds.size(); ++i) {
                 if (px >= std::get<2>(bounds[i - 1]) && px < std::get<2>(bounds[i])) {
@@ -236,7 +244,7 @@ DropTarget MapLayout::computeDropTarget(
     }
 
     res.slot = slot;
-    res.indicator_x = line_x - cfg.drop_indicator_width / 2;
+    res.indicator_x = line_x - l.drop_indicator_width / 2;
 
     if (target->ws_idx == source_ws_idx && (slot == orig_slot_idx || slot == orig_slot_idx + 1)) {
         res.valid = false; // Исходное место — индикатор не показываем

@@ -1,5 +1,7 @@
-// Крошечный клиент управления демоном niri-tab-manager (без GUI-зависимостей).
-// Использование: niri-tab-manager-ctl [toggle|open|close|status|reload]
+// Крошечный клиент управления демоном nirimap (без GUI-зависимостей).
+// Использование: nirimapctl [toggle|open|pin|close|status|reload|reset|config|help]
+
+#include "paths.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -9,14 +11,55 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-// Точка входа клиента niri-tab-manager-ctl: отправляет одну команду в UNIX-сокет демона.
+namespace {
+
+// Выводит справку по командам клиента nirimapctl.
+void printHelp() {
+    std::cout
+        << "Usage: nirimapctl [COMMAND]\n\n"
+        << "Commands:\n"
+        << "  toggle       Toggle the tab manager overlay (default)\n"
+        << "  open         Open the tab manager overlay\n"
+        << "  pin          Open pinned (clicks above pass through, empty clicks don't close)\n"
+        << "  close        Close the tab manager overlay\n"
+        << "  status       Print current state as JSON\n"
+        << "  reload       Reload config.ini without restarting the daemon\n"
+        << "  reset        Overwrite config.ini with defaults and apply immediately\n"
+        << "  config       Open config.ini in the default editor ($VISUAL/$EDITOR/xdg-open)\n"
+        << "  help         Show this help message (-h, --help)\n";
+}
+
+// Возвращает путь к config.ini (аналогично Config::defaultPath()).
+std::string configPath() {
+    return tabmgr::paths::defaultConfigPath();
+}
+
+} // namespace
+
+// Точка входа клиента nirimapctl: отправляет одну команду в UNIX-сокет демона.
 int main(int argc, char** argv) {
     std::string cmd = (argc > 1) ? argv[1] : "toggle";
 
-    const char* xdg = std::getenv("XDG_RUNTIME_DIR");
-    std::string path = (xdg && *xdg)
-        ? (std::string(xdg) + "/niri-tab-manager.sock")
-        : "/tmp/niri-tab-manager.sock";
+    if (cmd == "-h" || cmd == "--help" || cmd == "help") {
+        printHelp();
+        return 0;
+    }
+
+    if (cmd == "config") {
+        std::string cfg = configPath();
+        const char* editor = std::getenv("VISUAL");
+        if (!editor || !*editor) editor = std::getenv("EDITOR");
+        if (editor && *editor) {
+            ::execlp(editor, editor, "--", cfg.c_str(), static_cast<char*>(nullptr));
+        }
+        // Если $VISUAL/$EDITOR не задан или не запустился — открываем через системный xdg-open
+        // (стандартный xdg-open из xdg-utils не поддерживает разделитель "--").
+        ::execlp("xdg-open", "xdg-open", cfg.c_str(), static_cast<char*>(nullptr));
+        std::cerr << "Failed to open " << cfg << ": " << std::strerror(errno) << "\n";
+        return 1;
+    }
+
+    std::string path = tabmgr::paths::defaultSocketPath();
 
     if (path.size() >= sizeof(sockaddr_un::sun_path)) {
         std::cerr << "Socket path too long\n";

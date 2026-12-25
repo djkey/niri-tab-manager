@@ -1,16 +1,16 @@
-# niri-tab-manager
+# nirimap
 
 Fast, lightweight 2D workspace & window tab manager for **Niri**, written in C++20 on pure Wayland (`wlr-layer-shell`) with Cairo/Pango rendering and direct `$NIRI_SOCKET` IPC.
 
-## Features (v1.0)
+## Features (v1.2)
 - **Zero subprocesses, 0% idle CPU:** single-threaded `poll()` loop over `$NIRI_SOCKET` (`EventStream`), Wayland fd, and control socket.
 - **Direct Niri integration:** proportional 2D workspace map (rows = workspaces, columns = windows) with viewport reconstruction and active/anchor highlighting.
 - **Drag-and-drop:** reorder windows inside a row, move across workspaces, or drop onto `+ New` while preserving viewport position.
 - **Smooth display:** double-buffered SHM rendering, cached SVG/PNG background icons, ellipsized multi-line titles, vertical and horizontal (`Shift + scroll`) scrolling.
 - **3 trigger methods:**
-  1. Hotkey via `niri-tab-manager-ctl toggle`
+  1. Hotkey via `nirimapctl toggle`
   2. Clickable 3 px bottom screen trigger
-  3. Direct UNIX control socket (`$XDG_RUNTIME_DIR/niri-tab-manager.sock`)
+  3. Direct UNIX control socket (`$XDG_RUNTIME_DIR/nirimap.sock`)
 
 ## Build
 
@@ -38,28 +38,28 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 sudo cmake --install build --prefix /usr/local
 ```
-This installs two binaries: `niri-tab-manager` and `niri-tab-manager-ctl`.
+This installs two binaries: `nirimap` and `nirimapctl`.
 
 ### Nix / NixOS
 **With Flakes:**
 ```nix
 # In flake.nix inputs:
-inputs.niri-tab-manager.url = "github:djkey/niri-tab-manager/v1.0.0";
+inputs.nirimap.url = "github:djkey/niri-tab-manager/v1.2.0";
 
 # In environment.systemPackages (or home.packages):
-inputs.niri-tab-manager.packages.${pkgs.system}.default
+inputs.nirimap.packages.${pkgs.system}.default
 ```
 
 **Without Flakes (`default.nix`):**
 ```nix
-niriTabManager = pkgs.callPackage (pkgs.fetchFromGitHub {
+nirimap = pkgs.callPackage (pkgs.fetchFromGitHub {
   owner = "djkey";
-  repo = "niri-tab-manager";
-  rev = "v1.0.0";
+  repo = "niri-tab-manager"; # GitHub repository slug
+  rev = "v1.2.0";
   hash = pkgs.lib.fakeHash; # replace with the real hash Nix prints on first build
 }) {};
 ```
-Add `niriTabManager` to `environment.systemPackages`.
+Add `nirimap` to `environment.systemPackages`.
 
 **Dev shell:**
 ```bash
@@ -72,21 +72,24 @@ nix-shell --run "cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build buil
 
 Start the daemon (e.g., via systemd user service or `spawn-at-startup` in Niri):
 ```bash
-niri-tab-manager
+nirimap
 ```
 
-Control via CLI or socket (`$XDG_RUNTIME_DIR/niri-tab-manager.sock`):
+Control via CLI or socket (`$XDG_RUNTIME_DIR/nirimap.sock`):
 ```bash
-niri-tab-manager-ctl toggle   # show/hide
-niri-tab-manager-ctl open     # show
-niri-tab-manager-ctl close    # hide
-niri-tab-manager-ctl status   # JSON status
-niri-tab-manager-ctl reload   # reload config
+nirimapctl toggle   # show/hide
+nirimapctl open     # show
+nirimapctl pin      # open pinned (clicks above pass through)
+nirimapctl close    # hide
+nirimapctl status   # JSON status
+nirimapctl reload   # reload config.ini
+nirimapctl reset    # reset config.ini to defaults and reload
+nirimapctl config   # open config.ini in default editor
 ```
 
 Example Niri binding (`~/.config/niri/config.kdl`):
 ```kdl
 binds {
-    Mod+Tab { spawn "niri-tab-manager-ctl" "toggle"; }
+    Mod+Tab { spawn "nirimapctl" "toggle"; }
 }
 ```

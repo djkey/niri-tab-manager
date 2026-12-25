@@ -1,29 +1,25 @@
 #include "window_card.hpp"
 #include "app_info.hpp"
 #include "process_control.hpp"
+#include "string_util.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
+#include <limits>
 
 namespace tabmgr {
 
-// Вспомогательные функции для работы со строками (используются только внутри этого файла).
 namespace {
 
-// Переводит строку в нижний регистр для сравнения app_id без учёта регистра.
-std::string toLower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
+using strutil::toLower;
+using strutil::trim;
 
-// Убирает пробелы в начале и в конце строки.
-std::string trim(const std::string& s) {
-    size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
-    size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
-    return s.substr(start, end - start);
+// Безопасно переводит JSON double в положительный int без overflow/UB при NaN/Inf/1e30.
+int safeJsonDim(double v) {
+    if (!std::isfinite(v)) return 0;
+    constexpr double kMaxWindowDim = 32768.0;
+    double clamped = std::max(0.0, std::min(kMaxWindowDim, v));
+    return static_cast<int>(std::lround(clamped));
 }
 
 // Убирает маркер несохранённого файла ("● " или "* ") в начале заголовка.
@@ -75,15 +71,15 @@ void WindowCard::updateLayoutFromJson(const nlohmann::json& layout) {
     if (layout.contains("tile_size") && layout["tile_size"].is_array()) {
         const auto& sz = layout["tile_size"];
         if (sz.size() >= 2 && sz[0].is_number() && sz[1].is_number()) {
-            tile_w = static_cast<int>(std::lround(sz[0].get<double>()));
-            tile_h = static_cast<int>(std::lround(sz[1].get<double>()));
+            tile_w = safeJsonDim(sz[0].get<double>());
+            tile_h = safeJsonDim(sz[1].get<double>());
         }
     }
     if (layout.contains("window_size") && layout["window_size"].is_array()) {
         const auto& sz = layout["window_size"];
         if (sz.size() >= 2 && sz[0].is_number() && sz[1].is_number()) {
-            window_w = static_cast<int>(std::lround(sz[0].get<double>()));
-            window_h = static_cast<int>(std::lround(sz[1].get<double>()));
+            window_w = safeJsonDim(sz[0].get<double>());
+            window_h = safeJsonDim(sz[1].get<double>());
         }
     }
 }

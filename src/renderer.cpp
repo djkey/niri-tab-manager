@@ -4,12 +4,27 @@
 #include <cmath>
 #include <cstring>
 #include <librsvg/rsvg.h>
+#include <numbers>
 #include <pango/pangocairo.h>
 #include <unordered_map>
 
 namespace tabmgr {
 
 namespace {
+
+constexpr int kActionIconPx = 22;
+constexpr double pi = std::numbers::pi;
+
+// Линейно интерполирует два цвета RGBA по коэффициенту t в [0, 1].
+Color lerpColor(const Color& a, const Color& b, double t) {
+    t = std::max(0.0, std::min(1.0, t));
+    return Color{
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    };
+}
 
 // Устанавливает цвет Cairo с дополнительным множителем прозрачности.
 void setColor(cairo_t* cr, const Color& c, double opacity_mul = 1.0) {
@@ -19,7 +34,6 @@ void setColor(cairo_t* cr, const Color& c, double opacity_mul = 1.0) {
 // Строит контур прямоугольника со скруглёнными углами в Cairo.
 void roundedRectPath(cairo_t* cr, double x, double y, double w, double h, double r) {
     r = std::max(0.0, std::min(r, std::min(w, h) / 2.0));
-    constexpr double pi = 3.14159265358979323846;
     cairo_new_sub_path(cr);
     cairo_arc(cr, x + w - r, y + r, r, -pi / 2.0, 0.0);
     cairo_arc(cr, x + w - r, y + h - r, r, 0.0, pi / 2.0);
@@ -46,7 +60,8 @@ int drawEllipsizedLine(
     PangoLayout* layout = pango_cairo_create_layout(cr);
     PangoFontDescription* desc = pango_font_description_new();
     pango_font_description_set_family(desc, font_family.c_str());
-    pango_font_description_set_absolute_size(desc, font_size * PANGO_SCALE);
+    double safe_fs = std::isfinite(font_size) ? std::max(4.0, std::min(128.0, font_size)) : 12.0;
+    pango_font_description_set_absolute_size(desc, safe_fs * PANGO_SCALE);
     if (bold) pango_font_description_set_weight(desc, PANGO_WEIGHT_BOLD);
 
     pango_layout_set_font_description(layout, desc);
@@ -78,8 +93,33 @@ Renderer::~Renderer() {
     radial_icon_cache_.clear();
 }
 
-// Полностью перерисовывает кадр: scrim, вьюпорт, строки, карточки, индикатор вставки,
-// призрака (со счётчиком xN при групповом переносе) и круговое меню.
+// Прогревает fontconfig/Pango и маски встроенных SVG-иконок кругового меню при старте,
+// чтобы самый первый показ карты (Mod+Tab) не тратил сотни миллисекунд на ленивую инициализацию.
+void Renderer::warmup(const Config& cfg) {
+    cairo_surface_t* tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 32, 32);
+    if (tmp && cairo_surface_status(tmp) == CAIRO_STATUS_SUCCESS) {
+        cairo_t* cr = cairo_create(tmp);
+        (void)drawEllipsizedLine(
+            cr, "Ag", cfg.theme.font_family, cfg.theme.title_main_font_size,
+            true, 0, 0, 32, Color::hex("#ffffff"), 1.0);
+        cairo_destroy(cr);
+    }
+    if (tmp) cairo_surface_destroy(tmp);
+
+    (void)getActionIconMask(MenuAction::Freeze, false, kActionIconPx);
+    (void)getActionIconMask(MenuAction::Freeze, true, kActionIconPx);
+    (void)getActionIconMask(MenuAction::Color, false, kActionIconPx);
+    (void)getActionIconMask(MenuAction::ResetColor, false, kActionIconPx);
+    (void)getActionIconMask(MenuAction::Size, false, kActionIconPx);
+    (void)getActionIconMask(MenuAction::Fullscreen, false, kActionIconPx);
+    (void)getActionIconMask(MenuAction::Fullscreen, true, kActionIconPx);
+    (void)getActionIconMask(MenuAction::ToggleFloat, false, kActionIconPx);
+    (void)getActionIconMask(MenuAction::ToggleFloat, true, kActionIconPx);
+    (void)getActionIconMask(MenuAction::HardKill, false, kActionIconPx);
+}
+
+// Полностью перерисовывает кадр: двухфазный fade карты (scrim -> контент), вьюпорт, строки, карточки,
+// наклоняющиеся/исчезающие закрываемые карточки, индикатор вставки, призрак (xN), drop-анимацию и меню (radial/list).
 void Renderer::render(
     cairo_t* cr,
     const MapLayout& layout,
@@ -90,7 +130,24 @@ void Renderer::render(
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
-    drawScrim(cr, layout, cfg.theme);
+    // Двухфазное появление карты: сначала затемнение (scrim), затем всё остальное с 100% прозрачности.
+    const double t_open = std::max(0.0, std::min(1.0, layout.open_progress));
+    const double scrim_raw = std::max(0.0, std::min(1.0, t_open / 0.45));
+    const double scrim_alpha = 1.0 - std::pow(1.0 - scrim_raw, 2.0);
+    const double content_raw = std::max(0.0, std::min(1.0, (t_open - 0.25) / 0.75));
+    const double content_alpha = 1.0 - std::pow(1.0 - content_raw, 3.0);
+
+    if (scrim_alpha > 0.001) {
+        cairo_push_group(cr);
+        drawScrim(cr, layout, cfg.theme);
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, scrim_alpha);
+    }
+
+    if (content_alpha <= 0.001) return;
+
+    const bool fade_content = (content_alpha < 0.999);
+    if (fade_content) cairo_push_group(cr);
 
     cairo_save(cr);
     cairo_rectangle(cr, 0, layout.scroll_area_y, layout.monitor_w, layout.scroll_area_h);
@@ -99,15 +156,19 @@ void Renderer::render(
     drawViewportSegments(cr, layout, cfg);
 
     const auto& drag = input.dragState();
+    const auto& closing = input.closingCards();
     for (const auto& row : layout.rows) {
         if (row.opacity <= 0.01) continue;
         if (row.is_new_ws_row) {
-            bool hovered = input.isNewWsHovered() || (drag.is_dragging && input.dropTarget().is_new_ws_row && input.dropTarget().valid);
-            drawNewWsSlot(cr, row, layout, cfg, hovered);
+            bool drop_hover = drag.is_dragging && input.dropTarget().is_new_ws_row && input.dropTarget().valid;
+            double ht = drop_hover ? 1.0 : input.newWsHoverT();
+            drawNewWsSlot(cr, row, layout, cfg, ht);
             continue;
         }
         for (const auto& rc : row.cards) {
             if (!rc.card) continue;
+            // Закрывающиеся карточки рисуем ниже отдельно — с наклоном и исчезновением.
+            if (closing.count(rc.card->id) > 0) continue;
             bool is_placeholder = drag.is_dragging &&
                 std::find(drag.moving_ids.begin(), drag.moving_ids.end(), rc.card->id) != drag.moving_ids.end();
             drawCard(
@@ -117,6 +178,21 @@ void Renderer::render(
         }
     }
 
+    // Наклоняющиеся/исчезающие карточки (СКМ / HardKill)
+    for (const auto& [id, anim] : closing) {
+        double tilt_ease = 1.0 - std::pow(1.0 - anim.tilt_t, 2.0);
+        double angle = 0.24 * tilt_ease; // ~14° вниз-вправо вокруг верхнего левого угла
+        double drop_y = 14.0 * anim.fade_t;
+        double alpha = std::max(0.0, 1.0 - anim.fade_t);
+        if (alpha <= 0.005) continue;
+
+        cairo_save(cr);
+        cairo_translate(cr, anim.card.rect.x, anim.card.rect.y + drop_y);
+        cairo_rotate(cr, angle);
+        drawCard(cr, anim.card, 0, 0, anim.card.rect.w, anim.card.rect.h, alpha, false, false, cfg);
+        cairo_restore(cr);
+    }
+
     cairo_restore(cr);
 
     // Индикатор места вставки и призрак под курсором рисуем поверх всего
@@ -124,7 +200,7 @@ void Renderer::render(
         const auto& dt = input.dropTarget();
         if (dt.valid) {
             setColor(cr, cfg.theme.drop_indicator);
-            roundedRectPath(cr, dt.indicator_x, dt.indicator_y, cfg.layout.drop_indicator_width, dt.indicator_h, 2);
+            roundedRectPath(cr, dt.indicator_x, dt.indicator_y, cfg.layout.scaled().drop_indicator_width, dt.indicator_h, 2);
             cairo_fill(cr);
         }
         if (drag.ghost_card) {
@@ -143,8 +219,25 @@ void Renderer::render(
         }
     }
 
+    const auto& drop_anim = input.dropAnim();
+    if (drop_anim.active && drop_anim.card) {
+        double raw_t = std::max(0.0, std::min(1.0, drop_anim.elapsed / std::max(0.001, drop_anim.duration)));
+        double ease = 1.0 - std::pow(1.0 - raw_t, 3.0); // ease-out cubic
+        int gx = static_cast<int>(std::lround(drop_anim.start_x + (drop_anim.target_x - drop_anim.start_x) * ease));
+        int gy = static_cast<int>(std::lround(drop_anim.start_y + (drop_anim.target_y - drop_anim.start_y) * ease));
+        drawCard(cr, *drop_anim.card, gx, gy, drop_anim.w, drop_anim.h, 1.0, true, false, cfg);
+    }
+
     if (input.radialMenu().isOpen()) {
         drawRadialMenu(cr, input.radialMenu(), cfg);
+    }
+    if (input.listMenu().isOpen()) {
+        drawListMenu(cr, input.listMenu(), cfg);
+    }
+
+    if (fade_content) {
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, content_alpha);
     }
 }
 
@@ -163,7 +256,7 @@ void Renderer::drawScrim(cairo_t* cr, const MapLayout& layout, const ThemeConfig
 
 // Рисует пунктирные сегменты рамки вьюпорта камеры (непрерывная колонка или сдвинутый блок).
 void Renderer::drawViewportSegments(cairo_t* cr, const MapLayout& layout, const Config& cfg) {
-    const auto& l = cfg.layout;
+    const LayoutConfig l = cfg.layout.scaled();
     const auto& t = cfg.theme;
     const double dashes[] = {6.0, 4.0};
 
@@ -227,9 +320,10 @@ void Renderer::drawNewWsSlot(
     const WorkspaceRow& row,
     const MapLayout& layout,
     const Config& cfg,
-    bool hovered) {
-    const auto& l = cfg.layout;
+    double hover_t) {
+    const LayoutConfig l = cfg.layout.scaled();
     const auto& t = cfg.theme;
+    const double font_scale = cfg.layout.scaleRatio();
     const double dashes[] = {6.0, 4.0};
 
     double x = row.spacer_x;
@@ -238,27 +332,28 @@ void Renderer::drawNewWsSlot(
     double h = row.height;
 
     roundedRectPath(cr, x, y, w, h, l.card_radius);
-    setColor(cr, hovered ? t.new_ws_hover_bg : t.new_ws_bg, row.opacity);
+    setColor(cr, lerpColor(t.new_ws_bg, t.new_ws_hover_bg, hover_t), row.opacity);
     cairo_fill(cr);
 
     cairo_save(cr);
     cairo_set_dash(cr, dashes, 2, 0.0);
     cairo_set_line_width(cr, l.border_width);
     roundedRectPath(cr, x, y, w, h, l.card_radius);
-    setColor(cr, hovered ? t.new_ws_hover_border : t.new_ws_border, row.opacity);
+    setColor(cr, lerpColor(t.new_ws_border, t.new_ws_hover_border, hover_t), row.opacity);
     cairo_stroke(cr);
     cairo_restore(cr);
 
     PangoLayout* pl = pango_cairo_create_layout(cr);
     PangoFontDescription* desc = pango_font_description_new();
     pango_font_description_set_family(desc, t.font_family.c_str());
-    pango_font_description_set_absolute_size(desc, t.title_main_font_size * PANGO_SCALE);
+    double safe_fs = std::max(4.0, std::min(128.0, t.title_main_font_size * font_scale));
+    pango_font_description_set_absolute_size(desc, safe_fs * PANGO_SCALE);
     pango_layout_set_font_description(pl, desc);
     pango_layout_set_text(pl, "+ New", -1);
 
     int tw = 0, th = 0;
     pango_layout_get_pixel_size(pl, &tw, &th);
-    setColor(cr, hovered ? t.new_ws_hover_text : t.new_ws_text, row.opacity);
+    setColor(cr, lerpColor(t.new_ws_text, t.new_ws_hover_text, hover_t), row.opacity);
     cairo_move_to(cr, x + (w - tw) / 2.0, y + (h - th) / 2.0);
     pango_cairo_show_layout(cr, pl);
 
@@ -267,7 +362,7 @@ void Renderer::drawNewWsSlot(
 }
 
 // Рисует одну карточку окна (фон с учётом custom_color, рамку активного/якорного/выделенного состояния,
-// маркер заморозки, призрак при drag или пунктирный placeholder).
+// полоску статусных иконок (заморозка, fullscreen), призрак при drag или пунктирный placeholder).
 void Renderer::drawCard(
     cairo_t* cr,
     const WindowCard& card,
@@ -279,12 +374,13 @@ void Renderer::drawCard(
     bool is_ghost,
     bool is_placeholder,
     const Config& cfg) {
-    const auto& l = cfg.layout;
+    const LayoutConfig l = cfg.layout.scaled();
     const auto& t = cfg.theme;
 
     double card_alpha = row_opacity;
     if (card.is_peek && !is_ghost) {
-        card_alpha *= card.is_hovered ? t.peek_card_hover_opacity : t.peek_card_opacity;
+        double peek_op = t.peek_card_opacity + (t.peek_card_hover_opacity - t.peek_card_opacity) * card.hover_t;
+        card_alpha *= peek_op;
     }
 
     if (is_placeholder) {
@@ -299,8 +395,10 @@ void Renderer::drawCard(
         return;
     }
 
-    const Color* bg = &t.card_bg;
-    const Color* border = &t.card_border;
+    Color normal_bg = lerpColor(t.card_bg, t.card_hover_bg, card.hover_t);
+    Color normal_border = lerpColor(t.card_border, t.card_hover_border, card.hover_t);
+    const Color* bg = &normal_bg;
+    const Color* border = &normal_border;
     const Color* text_app = &t.card_text_app;
     const Color* text_main = &t.card_text_main;
     const Color* text_sub = &t.card_text_sub;
@@ -327,14 +425,11 @@ void Renderer::drawCard(
         text_main = &t.anchor_text_main;
         text_sub = &t.anchor_text_sub;
         icon_op = t.icon_opacity_anchor;
-    } else if (card.is_hovered) {
-        bg = &t.card_hover_bg;
-        border = &t.card_hover_border;
     }
 
     if (card.is_peek && !is_ghost) icon_op = t.icon_opacity_peek;
-    if (card.is_hovered && !is_ghost) {
-        icon_op = std::min(icon_op + t.icon_hover_boost, t.icon_opacity_max);
+    if (card.hover_t > 0.001 && !is_ghost) {
+        icon_op = std::min(icon_op + t.icon_hover_boost * card.hover_t, t.icon_opacity_max);
     }
 
     // Если задан custom_color — всегда тонируем фон от базового card_bg (не от active_bg/anchor_bg),
@@ -374,20 +469,22 @@ void Renderer::drawCard(
     }
 
     // Текст: имя приложения + до 3 строк заголовка
+    const double font_scale = cfg.layout.scaleRatio();
     int tx = x + l.card_padding_x;
     int ty = y + l.card_padding_y;
     int max_tw = w - l.card_padding_x * 2;
 
     ty += drawEllipsizedLine(
-        cr, card.displayAppName(), t.font_family, t.app_font_size,
+        cr, card.displayAppName(), t.font_family, std::max(4.0, t.app_font_size * font_scale),
         card.state != CardState::Normal, tx, ty, max_tw, *text_app, card_alpha) + 2;
 
     auto lines = card.splitTitleLines(3);
     for (size_t i = 0; i < lines.size() && ty < y + h - 4; ++i) {
         bool is_first = (i == 0);
+        double fs = is_first ? t.title_main_font_size : t.title_sub_font_size;
         ty += drawEllipsizedLine(
             cr, lines[i], t.font_family,
-            is_first ? t.title_main_font_size : t.title_sub_font_size,
+            std::max(4.0, fs * font_scale),
             is_first && card.state == CardState::FocusedActive,
             tx, ty, max_tw, is_first ? *text_main : *text_sub, card_alpha) + 1;
     }
@@ -411,47 +508,69 @@ void Renderer::drawCard(
     cairo_stroke(cr);
     cairo_restore(cr);
 
-    // Маркер замороженного окна/программы (SIGSTOP): контурная снежинка в правом верхнем углу,
-    // размером в половину высоты карточки, поверх содержимого окна.
-    if (card.effectiveFrozen() && !is_ghost) {
-        double icon_size = h * 0.5;
-        double r = icon_size / 2.1;
-        double ix = x + w - icon_size / 2.0 - 4.0;
-        double iy = y + icon_size / 2.0 + 4.0;
-        drawRadialIcon(cr, RadialAction::Freeze, ix, iy, r, Color::rgba(110, 215, 255, 0.90 * card_alpha), false);
+    // Компактная полоска иконок-статусов в правом верхнем углу (справа налево без наложений).
+    if (!is_ghost) {
+        struct StatusBadge { MenuAction action; Color color; };
+        std::vector<StatusBadge> badges;
+        if (card.effectiveFrozen()) {
+            badges.push_back({MenuAction::Freeze, Color::rgba(110, 215, 255, 0.92 * card_alpha)});
+        }
+        if (card.is_fullscreen) {
+            badges.push_back({MenuAction::Fullscreen, Color::rgba(200, 232, 255, 0.90 * card_alpha)});
+        }
+
+        if (!badges.empty()) {
+            const double icon_size = std::max(8.0, h * 0.24);
+            const double r = icon_size / 2.1;
+            const double gap = std::max(2.0, icon_size * 0.22);
+            const double pad = std::max(3.0, icon_size * 0.25);
+            double ix = x + w - pad - icon_size / 2.0;
+            const double iy = y + pad + icon_size / 2.0;
+            for (const auto& b : badges) {
+                if (ix - icon_size / 2.0 < x + 4.0) break;
+                drawActionIcon(cr, b.action, ix, iy, r, b.color, false);
+                ix -= icon_size + gap;
+            }
+        }
     }
 }
 
-// Возвращает встроенную контурную SVG-иконку (24x24, стиль Lucide) для кругового меню.
-// Кэширование в маску и отрисовка выполняются в getRadialIconMask() / drawRadialIcon().
-const char* radialIconSvg(RadialAction act, bool alt_variant) {
+namespace {
+
+// Возвращает встроенную контурную SVG-иконку (24x24, стиль Lucide) для меню и бейджей.
+// Кэширование в маску и отрисовка выполняются в getActionIconMask() / drawActionIcon().
+const char* actionIconSvg(MenuAction act, bool alt_variant) {
     switch (act) {
-    case RadialAction::Freeze:
+    case MenuAction::Freeze:
         if (alt_variant) {
             // snowflake-off
             return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 23 23 1"/><path d="m10 20-1.25-2.5L6 18"/><path d="M10 4 8.75 6.5 6 6"/><path d="m14 20 1.25-2.5L18 18"/><path d="m14 4 1.25 2.5L18 6"/><path d="m17 21-3-6h-4"/><path d="m17 3-3 6 1.5 3"/><path d="M2 12h6.5L10 9"/><path d="m20 10-1.5 2 1.5 2"/><path d="M22 12h-6.5L14 15"/><path d="m4 10 1.5 2L4 14"/><path d="m7 21 3-6-1.5-3"/><path d="m7 3 3 6h4"/></svg>)";
         }
         return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m10 20-1.25-2.5L6 18"/><path d="M10 4 8.75 6.5 6 6"/><path d="m14 20 1.25-2.5L18 18"/><path d="m14 4 1.25 2.5L18 6"/><path d="m17 21-3-6h-4"/><path d="m17 3-3 6 1.5 3"/><path d="M2 12h6.5L10 9"/><path d="m20 10-1.5 2 1.5 2"/><path d="M22 12h-6.5L14 15"/><path d="m4 10 1.5 2L4 14"/><path d="m7 21 3-6-1.5-3"/><path d="m7 3 3 6h4"/></svg>)";
-    case RadialAction::Color:
+    case MenuAction::Color:
         // palette
         return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="#ffffff"/><circle cx="17.5" cy="10.5" r=".5" fill="#ffffff"/><circle cx="8.5" cy="7.5" r=".5" fill="#ffffff"/><circle cx="6.5" cy="12.5" r=".5" fill="#ffffff"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>)";
-    case RadialAction::ResetColor:
+    case MenuAction::ResetColor:
         // eraser
         return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>)";
-    case RadialAction::Size:
+    case MenuAction::Size:
         // proportions
         return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M12 9v11"/><path d="M2 9h13a2 2 0 0 1 2 2v9"/></svg>)";
-    case RadialAction::Fullscreen:
+    case MenuAction::Fullscreen:
+        if (alt_variant) {
+            // move-horizontal (перечёркнутая версия — выйти из fullscreen)
+            return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 22 22 2"/><path d="m18 8 4 4-4 4"/><path d="M2 12h20"/><path d="m6 8-4 4 4 4"/></svg>)";
+        }
         // move-horizontal
         return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 8 4 4-4 4"/><path d="M2 12h20"/><path d="m6 8-4 4 4 4"/></svg>)";
-    case RadialAction::ToggleFloat:
+    case MenuAction::ToggleFloat:
         if (alt_variant) {
             // picture-in-picture-2 (перечёркнутая версия — убрать из float)
             return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 22 22 2"/><path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/></svg>)";
         }
         // picture-in-picture-2
         return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/></svg>)";
-    case RadialAction::HardKill:
+    case MenuAction::HardKill:
         // app-window-x
         return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Z"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/><path d="m14.5 11.5-5 5"/><path d="m9.5 11.5 5 5"/></svg>)";
     default:
@@ -459,16 +578,22 @@ const char* radialIconSvg(RadialAction act, bool alt_variant) {
     }
 }
 
+} // namespace
+
 // Рендерит встроенный SVG-значок один раз в белую маску и кэширует её в памяти Renderer.
-cairo_surface_t* Renderer::getRadialIconMask(RadialAction act, bool alt_variant, int px) {
+cairo_surface_t* Renderer::getActionIconMask(MenuAction act, bool alt_variant, int px) {
     int key = static_cast<int>(act) * 2 + (alt_variant ? 1 : 0);
     auto it = radial_icon_cache_.find(key);
     if (it != radial_icon_cache_.end()) return it->second;
 
-    const char* svg = radialIconSvg(act, alt_variant);
+    const char* svg = actionIconSvg(act, alt_variant);
     if (!svg) return nullptr;
 
     cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, px, px);
+    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        if (surf) cairo_surface_destroy(surf);
+        return nullptr;
+    }
     cairo_t* cr = cairo_create(surf);
     cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
     cairo_paint(cr);
@@ -490,13 +615,12 @@ cairo_surface_t* Renderer::getRadialIconMask(RadialAction act, bool alt_variant,
 }
 
 // Рисует встроенную SVG-иконку (24x24, стиль Lucide) нужного цвета и размера.
-void Renderer::drawRadialIcon(cairo_t* cr, RadialAction act, double cx, double cy, double r, const Color& col, bool alt_variant) {
-    constexpr int kIconPx = 22;
-    cairo_surface_t* mask = getRadialIconMask(act, alt_variant, kIconPx);
+void Renderer::drawActionIcon(cairo_t* cr, MenuAction act, double cx, double cy, double r, const Color& col, bool alt_variant) {
+    cairo_surface_t* mask = getActionIconMask(act, alt_variant, kActionIconPx);
     if (!mask) return;
 
     double size = r * 2.1;
-    double scale = size / static_cast<double>(kIconPx);
+    double scale = size / static_cast<double>(kActionIconPx);
 
     cairo_save(cr);
     cairo_translate(cr, cx - size / 2.0, cy - size / 2.0);
@@ -527,7 +651,6 @@ void Renderer::drawRadialCenterText(cairo_t* cr, double cx, double cy, const std
 
 // Рисует 2-й уровень: непрерывное градиентное цветовое кольцо с кнопкой Reset сверху.
 void Renderer::drawColorWheel(cairo_t* cr, const RadialMenu& menu, const Config& cfg) {
-    constexpr double pi = 3.14159265358979323846;
     const double cx = menu.centerX();
     const double cy = menu.centerY();
     const double r_in = RadialMenu::kInnerRadius;
@@ -535,21 +658,25 @@ void Renderer::drawColorWheel(cairo_t* cr, const RadialMenu& menu, const Config&
     const double r_mid = (r_in + r_out) / 2.0;
 
     const int steps = 180;
-    const double step_rad = (2.0 * pi) / steps;
-    const double gap_a0 = 245.0 * pi / 180.0;
-    const double gap_a1 = 295.0 * pi / 180.0;
+    const double gap_a0 = menu_const::kColorGapStartDeg * pi / 180.0;
+    const double gap_a1 = menu_const::kColorGapEndDeg * pi / 180.0;
 
+    // Рисуем градиент строго от gap_a1 (295°) по часовой стрелке до gap_a0 + 2π (245°),
+    // чтобы оба края кольца заканчивались абсолютно симметрично относительно кнопки Reset.
+    const double arc_start = gap_a1;
+    const double arc_end = gap_a0 + 2.0 * pi;
     for (int i = 0; i < steps; ++i) {
-        double deg = static_cast<double>(i) * (360.0 / steps);
-        if (deg >= 244.0 && deg <= 296.0) continue; // разрыв сверху под кнопку Reset
-        double a0 = static_cast<double>(i) * step_rad;
-        double a1 = a0 + step_rad + 0.008;
+        double a0 = arc_start + static_cast<double>(i) * (arc_end - arc_start) / steps;
+        double a1 = arc_start + static_cast<double>(i + 1) * (arc_end - arc_start) / steps;
+        double draw_a1 = std::min(arc_end, a1 + 0.008);
+        double deg = (a0 * 180.0 / pi);
+        while (deg >= 360.0) deg -= 360.0;
 
-        Color c = RadialMenu::hsvToRgb(deg, 0.85, 0.95);
+        Color c = RadialMenu::hsvToRgb(deg, menu_const::kColorSat, menu_const::kColorVal);
         c.a = 0.92;
         cairo_new_path(cr);
-        cairo_arc(cr, cx, cy, r_out, a0, a1);
-        cairo_arc_negative(cr, cx, cy, r_in, a1, a0);
+        cairo_arc(cr, cx, cy, r_out, a0, draw_a1);
+        cairo_arc_negative(cr, cx, cy, r_in, draw_a1, a0);
         cairo_close_path(cr);
         setColor(cr, c);
         cairo_fill(cr);
@@ -576,8 +703,8 @@ void Renderer::drawColorWheel(cairo_t* cr, const RadialMenu& menu, const Config&
     cairo_set_line_width(cr, menu.colorOnReset() ? 2.0 : 1.0);
     setColor(cr, menu.colorOnReset() ? Color::hex("#ffffff") : Color::rgba(90, 100, 122, 0.55));
     cairo_stroke(cr);
-    drawRadialIcon(
-        cr, RadialAction::ResetColor, cx, cy - r_mid, 10.0,
+    drawActionIcon(
+        cr, MenuAction::ResetColor, cx, cy - r_mid, 10.0,
         menu.colorOnReset() ? Color::hex("#ffffff") : Color::rgba(170, 180, 200, 0.85), false);
 
     if (menu.colorOnRing()) {
@@ -602,13 +729,12 @@ void Renderer::drawColorWheel(cairo_t* cr, const RadialMenu& menu, const Config&
     } else if (menu.colorOnReset()) {
         drawRadialCenterText(cr, cx, cy, "Reset", cfg);
     } else {
-        drawRadialIcon(cr, RadialAction::Color, cx, cy, 12.0, Color::rgba(190, 200, 220, 0.8), false);
+        drawActionIcon(cr, MenuAction::Color, cx, cy, 12.0, Color::rgba(190, 200, 220, 0.8), false);
     }
 }
 
 // Рисует 2-й уровень: круговой регулятор ширины (0%..100%) с магнитными насечками и кнопкой Full сверху.
 void Renderer::drawSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& cfg) {
-    constexpr double pi = 3.14159265358979323846;
     const double cx = menu.centerX();
     const double cy = menu.centerY();
     const double r_in = RadialMenu::kInnerRadius;
@@ -632,10 +758,9 @@ void Renderer::drawSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& c
     cairo_arc_negative(cr, cx, cy, r_track, a_start, a_knob);
     cairo_stroke(cr);
 
-    static constexpr double kSnaps[] = {0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0};
     cairo_set_line_width(cr, 2.0);
     setColor(cr, Color::rgba(200, 212, 236, 0.75));
-    for (double p : kSnaps) {
+    for (double p : menu_const::kWidthSnaps) {
         double ang = RadialMenu::proportionToAngle(p);
         cairo_move_to(cr, cx + std::cos(ang) * (r_track - 11.0), cy + std::sin(ang) * (r_track - 11.0));
         cairo_line_to(cr, cx + std::cos(ang) * (r_track + 11.0), cy + std::sin(ang) * (r_track + 11.0));
@@ -649,8 +774,8 @@ void Renderer::drawSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& c
     cairo_restore(cr);
 
     // Верхняя кнопка Fullscreen в разрыве дуги (240°..300°)
-    const double f0 = 242.0 * pi / 180.0;
-    const double f1 = 298.0 * pi / 180.0;
+    const double f0 = (menu_const::kSizeGapStartDeg + 2.0) * pi / 180.0;
+    const double f1 = (menu_const::kSizeGapEndDeg - 2.0) * pi / 180.0;
     cairo_new_path(cr);
     cairo_arc(cr, cx, cy, r_out - 2.0, f0, f1);
     cairo_arc_negative(cr, cx, cy, r_in + 4.0, f1, f0);
@@ -660,9 +785,9 @@ void Renderer::drawSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& c
     cairo_set_line_width(cr, menu.dialOnFullButton() ? 2.0 : 1.0);
     setColor(cr, menu.dialOnFullButton() ? cfg.theme.active_border : Color::rgba(90, 100, 122, 0.55));
     cairo_stroke(cr);
-    drawRadialIcon(
-        cr, RadialAction::Fullscreen, cx, cy - r_track, 10.0,
-        menu.dialOnFullButton() ? Color::hex("#ffffff") : Color::rgba(175, 185, 205, 0.85), false);
+    drawActionIcon(
+        cr, MenuAction::Fullscreen, cx, cy - r_track, 10.0,
+        menu.dialOnFullButton() ? Color::hex("#ffffff") : Color::rgba(175, 185, 205, 0.85), menu.isFullscreen());
 
     if (menu.dialOnFullButton()) {
         drawRadialCenterText(cr, cx, cy, "Full", cfg);
@@ -670,7 +795,7 @@ void Renderer::drawSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& c
         int pct = static_cast<int>(std::lround(menu.dialProportion() * 100.0));
         drawRadialCenterText(cr, cx, cy, std::to_string(pct) + "%", cfg);
     } else {
-        drawRadialIcon(cr, RadialAction::Size, cx, cy, 12.0, Color::rgba(190, 200, 220, 0.8), false);
+        drawActionIcon(cr, MenuAction::Size, cx, cy, 12.0, Color::rgba(190, 200, 220, 0.8), false);
     }
 }
 
@@ -679,7 +804,6 @@ void Renderer::drawRadialRoot(cairo_t* cr, const RadialMenu& menu, const Config&
     const auto& items = menu.items();
     if (items.empty()) return;
 
-    constexpr double pi = 3.14159265358979323846;
     const double cx = menu.centerX();
     const double cy = menu.centerY();
     const double r_in = RadialMenu::kInnerRadius;
@@ -711,7 +835,7 @@ void Renderer::drawRadialRoot(cairo_t* cr, const RadialMenu& menu, const Config&
         if (hovered) {
             cairo_save(cr);
             cairo_set_line_width(cr, 3.5);
-            Color accent = (item.action == RadialAction::HardKill) ? Color::hex("#ff5252") : cfg.theme.active_border;
+            Color accent = (item.action == MenuAction::HardKill) ? Color::hex("#ff5252") : cfg.theme.active_border;
             setColor(cr, accent);
             cairo_new_path(cr);
             cairo_arc(cr, cx, cy, r_out + 1.5, a0, a1);
@@ -722,7 +846,7 @@ void Renderer::drawRadialRoot(cairo_t* cr, const RadialMenu& menu, const Config&
         Color icon_col = !item.enabled
             ? Color::rgba(110, 118, 136, 0.40)
             : (hovered ? Color::hex("#ffffff") : Color::rgba(165, 175, 198, 0.78));
-        drawRadialIcon(cr, item.action, cx + std::cos(mid) * r_icon, cy + std::sin(mid) * r_icon, 10.5, icon_col, item.alt_icon);
+        drawActionIcon(cr, item.action, cx + std::cos(mid) * r_icon, cy + std::sin(mid) * r_icon, 10.5, icon_col, item.alt_icon);
     }
 
     cairo_save(cr);
@@ -741,12 +865,129 @@ void Renderer::drawRadialRoot(cairo_t* cr, const RadialMenu& menu, const Config&
     }
 }
 
-// Диспетчер отрисовки кругового меню по текущему уровню.
+// Диспетчер отрисовки кругового меню по текущему уровню с круговой анимацией появления.
 void Renderer::drawRadialMenu(cairo_t* cr, const RadialMenu& menu, const Config& cfg) {
+    double p = menu.openProgress();
+    bool clipped = (p < 1.0);
+    if (clipped) {
+        double ease = 1.0 - std::pow(1.0 - std::max(0.0, p), 3.0);
+        // Начинаем с целой опорной кнопки (без разреза пополам) и раскрываем остальное по часовой стрелке:
+        // - Root: с HardKill снизу (a0..a1)
+        // - ColorPicker: с Reset сверху (245°..295°)
+        // - SizeDial: с Full сверху (240°..300°)
+        double start_ang = 0.0;
+        double min_sweep = 0.0;
+        if (menu.level() == RadialLevel::Root) {
+            double slice = !menu.items().empty()
+                ? (2.0 * pi / static_cast<double>(menu.items().size()))
+                : (2.0 * pi / 5.0);
+            start_ang = (pi / 2.0) - slice / 2.0;
+            min_sweep = slice;
+        } else if (menu.level() == RadialLevel::ColorPicker) {
+            start_ang = menu_const::kColorGapStartDeg * pi / 180.0;
+            min_sweep = (menu_const::kColorGapEndDeg - menu_const::kColorGapStartDeg) * pi / 180.0;
+        } else {
+            start_ang = menu_const::kSizeGapStartDeg * pi / 180.0;
+            min_sweep = (menu_const::kSizeGapEndDeg - menu_const::kSizeGapStartDeg) * pi / 180.0;
+        }
+        double sweep = min_sweep + (2.0 * pi - min_sweep) * ease;
+        double r_clip = RadialMenu::kOuterRadius + 18.0;
+
+        cairo_save(cr);
+        cairo_new_path(cr);
+        cairo_move_to(cr, menu.centerX(), menu.centerY());
+        cairo_arc(cr, menu.centerX(), menu.centerY(), r_clip, start_ang, start_ang + sweep);
+        cairo_close_path(cr);
+        cairo_clip(cr);
+    }
+
     switch (menu.level()) {
     case RadialLevel::ColorPicker: drawColorWheel(cr, menu, cfg); break;
     case RadialLevel::SizeDial:    drawSizeDial(cr, menu, cfg);   break;
     case RadialLevel::Root:        drawRadialRoot(cr, menu, cfg); break;
+    }
+
+    if (clipped) {
+        cairo_restore(cr);
+    }
+}
+
+// Рисует основную панель выпадающего списка и (если открыто) подменю Color/Size с анимацией от 1-го пункта вниз.
+void Renderer::drawListMenu(cairo_t* cr, const ListMenu& menu, const Config& cfg) {
+    constexpr double pad_y = ListMenu::kPadY;
+    auto drawPanel = [&](double px, double py, double pw, int item_h,
+                         const std::vector<ListMenuItem>& items, int hovered_idx,
+                         int active_sub_idx, double progress) {
+        if (items.empty()) return;
+        double full_h = static_cast<double>(items.size()) * item_h + pad_y * 2.0;
+        double min_h = std::min(full_h, static_cast<double>(item_h) + pad_y * 2.0);
+        double ease = 1.0 - std::pow(1.0 - std::max(0.0, std::min(1.0, progress)), 3.0);
+        double cur_h = min_h + (full_h - min_h) * ease;
+
+        cairo_save(cr);
+        roundedRectPath(cr, px, py, pw, cur_h, 6.0);
+        cairo_clip(cr);
+
+        roundedRectPath(cr, px, py, pw, cur_h, 6.0);
+        setColor(cr, Color::rgba(20, 24, 34, 0.96));
+        cairo_fill_preserve(cr);
+        cairo_set_line_width(cr, 1.0);
+        setColor(cr, Color::rgba(90, 102, 128, 0.65));
+        cairo_stroke(cr);
+
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& item = items[i];
+            double iy = py + pad_y + static_cast<double>(i) * item_h;
+            bool hovered = ((static_cast<int>(i) == hovered_idx) || (static_cast<int>(i) == active_sub_idx)) && item.enabled;
+
+            if (hovered) {
+                roundedRectPath(cr, px + 4.0, iy + 1.0, pw - 8.0, item_h - 2.0, 4.0);
+                Color hbg = (item.action == MenuAction::HardKill)
+                    ? Color::rgba(255, 82, 82, 0.25)
+                    : Color::rgba(60, 72, 96, 0.85);
+                setColor(cr, hbg);
+                cairo_fill(cr);
+            }
+
+            Color fg = !item.enabled
+                ? Color::rgba(110, 118, 136, 0.45)
+                : (item.action == MenuAction::HardKill
+                    ? Color::hex("#ff6b6b")
+                    : (hovered ? Color::hex("#ffffff") : Color::hex("#d8e2ff")));
+
+            if (item.color.has_value()) {
+                cairo_new_path(cr);
+                cairo_arc(cr, px + 18.0, iy + item_h / 2.0, 6.0, 0.0, 2.0 * pi);
+                setColor(cr, *item.color);
+                cairo_fill_preserve(cr);
+                cairo_set_line_width(cr, 1.0);
+                setColor(cr, Color::rgba(255, 255, 255, 0.55));
+                cairo_stroke(cr);
+            } else if (item.action != MenuAction::ApplyWidth) {
+                drawActionIcon(cr, item.action, px + 18.0, iy + item_h / 2.0, 7.5, fg, item.alt_icon);
+            }
+
+            int text_x = static_cast<int>(px + ((item.action == MenuAction::ApplyWidth) ? 14.0 : 34.0));
+            drawEllipsizedLine(
+                cr, item.label, cfg.theme.font_family, 12.0, hovered,
+                text_x, static_cast<int>(iy + 6.0),
+                static_cast<int>(pw) - (text_x - static_cast<int>(px)) - 18, fg, 1.0);
+
+            if (item.has_submenu) {
+                drawEllipsizedLine(
+                    cr, "›", cfg.theme.font_family, 14.0, hovered,
+                    static_cast<int>(px + pw - 16.0), static_cast<int>(iy + 4.0), 14, fg, 1.0);
+            }
+        }
+        cairo_restore(cr);
+    };
+
+    drawPanel(menu.x(), menu.y(), ListMenu::kWidth, ListMenu::kItemHeight,
+              menu.items(), menu.hoveredIndex(),
+              menu.isSubOpen() ? menu.subParentIndex() : -1, menu.openProgress());
+    if (menu.isSubOpen()) {
+        drawPanel(menu.subX(), menu.subY(), ListMenu::kSubWidth, ListMenu::kItemHeight,
+                  menu.subItems(), menu.subHoveredIndex(), -1, menu.subOpenProgress());
     }
 }
 

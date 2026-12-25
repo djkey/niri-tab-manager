@@ -5,8 +5,8 @@
 
 namespace tabmgr {
 
-// Лёгкий UNIX-сокет управления для niri-tab-manager-ctl и внешних программ (например, будущего лаунчера).
-// Команды: open | close | toggle | status | reload
+// Лёгкий UNIX-сокет управления для nirimapctl и внешних программ (например, будущего лаунчера).
+// Команды: open | pin | close | toggle | status | reload | reset
 class CtlServer {
 public:
     using CommandHandler = std::function<std::string(const std::string&)>;

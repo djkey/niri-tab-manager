@@ -2,12 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace tabmgr {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+constexpr double kPi = std::numbers::pi;
 constexpr double kMinProp = 0.00; // Визуальная шкала 0%..100% (равномерная, 50% ровно внизу)
 constexpr double kMaxProp = 1.00;
 constexpr double kDialStartDeg = 230.0; // слева-вверх (0%)
@@ -32,10 +33,9 @@ bool angleInArc(double a, double a0, double a1) {
     return a >= a0 || a <= a1;
 }
 
-// Магнитит ширину к ближайшей стандартной насечке (25%, 33%, 50%, 67%, 75%, 100%).
+// Магнитит ширину к ближайшей стандартной насечке из menu_const::kWidthSnaps.
 double snapProportion(double p) {
-    static constexpr double kSnaps[] = {0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0};
-    for (double s : kSnaps) {
+    for (double s : menu_const::kWidthSnaps) {
         if (std::abs(p - s) <= 0.025) return s;
     }
     return p;
@@ -68,12 +68,16 @@ void RadialMenu::open(
     bool any_frozen,
     bool any_floating,
     double initial_width_prop,
-    bool apply_to_app) {
+    bool apply_to_app,
+    bool is_fullscreen) {
+    cancel();
     open_ = true;
     apply_to_app_ = apply_to_app;
+    is_fullscreen_ = is_fullscreen;
     level_ = RadialLevel::Root;
     cx_ = x;
     cy_ = y;
+    open_progress_ = 0.0;
     hovered_idx_ = -1;
     target_ids_ = std::move(targets);
     initial_width_prop_ = std::max(kMinProp, std::min(kMaxProp, initial_width_prop));
@@ -83,11 +87,11 @@ void RadialMenu::open(
 
     const bool is_group = target_ids_.size() > 1;
     items_ = {
-        {RadialAction::HardKill, "Kill", true, false, 0.0, 0.0, std::nullopt},
-        {RadialAction::Color, "Color", true, false, 0.0, 0.0, std::nullopt},
-        {RadialAction::Freeze, any_frozen ? "Resume" : "Freeze", true, any_frozen, 0.0, 0.0, std::nullopt},
-        {RadialAction::Size, "Size", !is_group, false, 0.0, 0.0, std::nullopt},
-        {RadialAction::ToggleFloat, any_floating ? "Tile" : "Float", true, any_floating, 0.0, 0.0, std::nullopt},
+        {MenuAction::HardKill, "Hard Kill", true, false, 0.0, 0.0},
+        {MenuAction::Color, "Color", true, false, 0.0, 0.0},
+        {MenuAction::Freeze, any_frozen ? "Resume" : "Freeze", true, any_frozen, 0.0, 0.0},
+        {MenuAction::Size, "Size", !is_group, false, 0.0, 0.0},
+        {MenuAction::ToggleFloat, "Float", true, any_floating, 0.0, 0.0},
     };
 
     const double slice = (2.0 * kPi) / static_cast<double>(items_.size());
@@ -118,7 +122,7 @@ Color RadialMenu::hsvToRgb(double h_deg, double s, double v) {
 
 // Возвращает RGB-цвет для текущего угла на градиентном цветовом кольце.
 Color RadialMenu::colorFromHue() const {
-    return hsvToRgb(color_hue_deg_, 0.85, 0.95);
+    return hsvToRgb(color_hue_deg_, menu_const::kColorSat, menu_const::kColorVal);
 }
 
 // Раскрывает 2-й уровень: непрерывное градиентное цветовое кольцо вокруг иконки Color.
@@ -126,6 +130,7 @@ void RadialMenu::enterColorLevel(double new_cx, double new_cy) {
     level_ = RadialLevel::ColorPicker;
     cx_ = new_cx;
     cy_ = new_cy;
+    open_progress_ = 0.0;
     hovered_idx_ = -1;
     items_.clear();
     color_on_ring_ = false;
@@ -137,6 +142,7 @@ void RadialMenu::enterSizeLevel(double new_cx, double new_cy) {
     level_ = RadialLevel::SizeDial;
     cx_ = new_cx;
     cy_ = new_cy;
+    open_progress_ = 0.0;
     hovered_idx_ = -1;
     items_.clear();
     dial_proportion_ = initial_width_prop_;
@@ -162,7 +168,7 @@ bool RadialMenu::updateCursor(double x, double y) {
 
         if (dist >= kInnerRadius) {
             double deg = normalizeAngle(std::atan2(dy, dx)) * 180.0 / kPi;
-            if (deg >= 245.0 && deg <= 295.0) {
+            if (deg >= menu_const::kColorGapStartDeg && deg <= menu_const::kColorGapEndDeg) {
                 color_on_reset_ = true; // Верхний разрыв = сброс цвета
             } else {
                 // Цвет зависит только от угла курсора (расстояние от центра не влияет).
@@ -184,9 +190,9 @@ bool RadialMenu::updateCursor(double x, double y) {
 
         if (dist >= kInnerRadius) {
             double deg = normalizeAngle(std::atan2(dy, dx)) * 180.0 / kPi;
-            if (deg >= 240.0 && deg <= 300.0) {
+            if (deg >= menu_const::kSizeGapStartDeg && deg <= menu_const::kSizeGapEndDeg) {
                 dial_on_full_ = true; // Верхний разрыв = кнопка Fullscreen
-            } else if (deg > kDialStartDeg && deg < 240.0) {
+            } else if (deg > kDialStartDeg && deg < menu_const::kSizeGapStartDeg) {
                 // Левый зазор между 0% (230°) и Full (240°): прижимаем к 0%, а не перебрасываем на 100%.
                 dial_proportion_ = kMinProp;
                 dial_on_arc_ = true;
@@ -225,11 +231,11 @@ bool RadialMenu::updateCursor(double x, double y) {
         double new_cx = cx_ + std::cos(mid) * r_mid;
         double new_cy = cy_ + std::sin(mid) * r_mid;
 
-        if (item.action == RadialAction::Color) {
+        if (item.action == MenuAction::Color) {
             enterColorLevel(new_cx, new_cy);
             return true;
         }
-        if (item.action == RadialAction::Size) {
+        if (item.action == MenuAction::Size) {
             enterSizeLevel(new_cx, new_cy);
             return true;
         }
@@ -243,8 +249,8 @@ bool RadialMenu::updateCursor(double x, double y) {
 }
 
 // Закрывает меню и возвращает выбранное действие с параметрами.
-RadialResult RadialMenu::closeAndTakeResult() {
-    RadialResult res;
+MenuResult RadialMenu::closeAndTakeResult() {
+    MenuResult res;
     if (!open_) {
         cancel();
         return res;
@@ -252,9 +258,9 @@ RadialResult RadialMenu::closeAndTakeResult() {
 
     if (level_ == RadialLevel::ColorPicker) {
         if (color_on_reset_) {
-            res.action = RadialAction::ResetColor;
+            res.action = MenuAction::ResetColor;
         } else if (color_on_ring_) {
-            res.action = RadialAction::ApplyColor;
+            res.action = MenuAction::ApplyColor;
             res.color = colorFromHue();
         }
         cancel();
@@ -263,9 +269,9 @@ RadialResult RadialMenu::closeAndTakeResult() {
 
     if (level_ == RadialLevel::SizeDial) {
         if (dial_on_full_) {
-            res.action = RadialAction::Fullscreen;
+            res.action = MenuAction::Fullscreen;
         } else if (dial_on_arc_) {
-            res.action = RadialAction::ApplyWidth;
+            res.action = MenuAction::ApplyWidth;
             res.width_proportion = dial_proportion_;
         }
         cancel();
@@ -275,15 +281,24 @@ RadialResult RadialMenu::closeAndTakeResult() {
     if (hovered_idx_ >= 0 && hovered_idx_ < static_cast<int>(items_.size())) {
         const auto& item = items_[hovered_idx_];
         res.action = item.action;
-        res.color = item.swatch;
     }
     cancel();
     return res;
 }
 
+// Продвигает анимацию кругового раскрытия меню (0.0 -> 1.0). Возвращает true, если кадр обновился.
+bool RadialMenu::stepAnimation(double dt) {
+    if (!open_ || open_progress_ >= 1.0) return false;
+    open_progress_ = std::min(1.0, open_progress_ + dt / menu_const::kOpenDurationSec);
+    return true;
+}
+
 // Принудительно закрывает меню без выполнения действия.
 void RadialMenu::cancel() {
     open_ = false;
+    apply_to_app_ = false;
+    open_progress_ = 1.0;
+    is_fullscreen_ = false;
     level_ = RadialLevel::Root;
     hovered_idx_ = -1;
     dial_on_arc_ = false;

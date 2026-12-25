@@ -1,18 +1,7 @@
 #include "app_info.hpp"
-
-#include <cctype>
+#include "string_util.hpp"
 
 namespace tabmgr {
-
-namespace {
-
-// Переводит строку в нижний регистр.
-std::string toLower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-} // namespace
 
 AppInfo::AppInfo(std::string id)
     : app_id(std::move(id)), display_name(makeDisplayName(app_id)) {}
@@ -20,7 +9,7 @@ AppInfo::AppInfo(std::string id)
 // Превращает технический app_id в короткое имя для отображения на карточках.
 std::string AppInfo::makeDisplayName(const std::string& app_id) {
     if (app_id.empty()) return "app";
-    std::string s = toLower(app_id);
+    std::string s = strutil::toLower(app_id);
     if (s.find("code") != std::string::npos) return "VS Code";
     if (s.find("chrome") != std::string::npos) return "Chrome";
     if (s.find("foot") != std::string::npos) return "Foot";

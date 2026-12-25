@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(niri-tab-manager VERSION 0.1.0 LANGUAGES C CXX)
+project(nirimap VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,16 +20,20 @@ pkg_check_modules(LIBRSVG REQUIRED IMPORTED_TARGET librsvg-2.0)
 
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
-if(DEFINED ENV{WAYLAND_PROTOCOLS_DIR})
-    set(WAYLAND_PROTOCOLS_DIR "$ENV{WAYLAND_PROTOCOLS_DIR}")
-else()
-    pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+if(NOT DEFINED WAYLAND_PROTOCOLS_DIR)
+    if(DEFINED ENV{WAYLAND_PROTOCOLS_DIR})
+        set(WAYLAND_PROTOCOLS_DIR "$ENV{WAYLAND_PROTOCOLS_DIR}")
+    else()
+        pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+    endif()
 endif()
 
-if(DEFINED ENV{WLR_PROTOCOLS_DIR})
-    set(WLR_PROTOCOLS_DIR "$ENV{WLR_PROTOCOLS_DIR}")
-else()
-    pkg_get_variable(WLR_PROTOCOLS_DIR wlr-protocols pkgdatadir)
+if(NOT DEFINED WLR_PROTOCOLS_DIR)
+    if(DEFINED ENV{WLR_PROTOCOLS_DIR})
+        set(WLR_PROTOCOLS_DIR "$ENV{WLR_PROTOCOLS_DIR}")
+    else()
+        pkg_get_variable(WLR_PROTOCOLS_DIR wlr-protocols pkgdatadir)
+    endif()
 endif()
 
 set(PROTO_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/protocols")
@@ -53,11 +57,12 @@ generate_wayland_protocol("${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.x
 generate_wayland_protocol("${WLR_PROTOCOLS_DIR}/unstable/wlr-layer-shell-unstable-v1.xml" "wlr-layer-shell-unstable-v1")
 
 # Крошечный CLI-клиент без GUI-зависимостей (для Mod+Tab и скриптов)
-add_executable(niri-tab-manager-ctl src/ctl_main.cpp)
-target_compile_options(niri-tab-manager-ctl PRIVATE -O2)
+add_executable(nirimapctl src/ctl_main.cpp)
+target_include_directories(nirimapctl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(nirimapctl PRIVATE -O2)
 
-# Основной демон niri-tab-manager
-add_executable(niri-tab-manager
+# Основной демон nirimap
+add_executable(nirimap
     src/main.cpp
     src/config.cpp
     src/app_info.cpp
@@ -69,6 +74,7 @@ add_executable(niri-tab-manager
     src/layout.cpp
     src/input.cpp
     src/radial_menu.cpp
+    src/list_menu.cpp
     src/icon_cache.cpp
     src/renderer.cpp
     src/wayland_app.cpp
@@ -76,14 +82,14 @@ add_executable(niri-tab-manager
     ${GENERATED_PROTO_HEADERS}
 )
 
-target_include_directories(niri-tab-manager PRIVATE
+target_include_directories(nirimap PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${PROTO_GEN_DIR}"
 )
 
-target_compile_options(niri-tab-manager PRIVATE $<$<CONFIG:Release>:-O2>)
+target_compile_options(nirimap PRIVATE $<$<CONFIG:Release>:-O2>)
 
-target_link_libraries(niri-tab-manager PRIVATE
+target_link_libraries(nirimap PRIVATE
     nlohmann_json::nlohmann_json
     PkgConfig::WAYLAND_CLIENT
     PkgConfig::XKBCOMMON
@@ -93,6 +99,11 @@ target_link_libraries(niri-tab-manager PRIVATE
     PkgConfig::LIBRSVG
 )
 
-install(TARGETS niri-tab-manager niri-tab-manager-ctl
+install(TARGETS nirimap nirimapctl
     RUNTIME DESTINATION bin
+)
+
+install(FILES completions/nirimapctl.bash
+    DESTINATION share/bash-completion/completions
+    RENAME nirimapctl
 )

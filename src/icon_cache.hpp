@@ -20,6 +20,8 @@ public:
 
     // Возвращает закэшированную поверхность (или nullptr, если иконка не найдена).
     cairo_surface_t* get(const WindowCard& card, int target_size = 64);
+    // Прогревает кэш иконок для всех уже открытых окон при старте демона.
+    void warmup(const std::vector<WindowCard>& windows, int target_size = 64);
 
 private:
     std::string findIconFile(const std::vector<std::string>& candidates) const;

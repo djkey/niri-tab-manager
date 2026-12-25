@@ -1,8 +1,8 @@
 { pkgs ? import <nixpkgs> {} }:
 
 pkgs.stdenv.mkDerivation {
-  pname = "niri-tab-manager";
-  version = "1.0.0";
+  pname = "nirimap";
+  version = "1.2.0";
 
   src = pkgs.lib.cleanSourceWith {
     src = ./.;

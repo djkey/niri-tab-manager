@@ -12,7 +12,7 @@
     in {
       packages = forAllSystems (pkgs: {
         default = pkgs.callPackage ./default.nix {};
-        niri-tab-manager = pkgs.callPackage ./default.nix {};
+        nirimap = pkgs.callPackage ./default.nix {};
       });
 
       devShells = forAllSystems (pkgs: {

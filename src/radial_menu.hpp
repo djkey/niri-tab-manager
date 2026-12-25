@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "menu_types.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -14,33 +15,13 @@ enum class RadialLevel {
     SizeDial,
 };
 
-enum class RadialAction {
-    None,
-    Freeze,       // SIGSTOP / SIGCONT
-    Color,        // Переход на 2-й уровень (кольцо цветов)
-    Size,         // Переход на 2-й уровень (круговой регулятор ширины)
-    ToggleFloat,  // ToggleWindowFloating
-    HardKill,     // SIGKILL
-    ApplyColor,   // Применить цвет из 2-го уровня
-    ResetColor,   // Сбросить custom_color
-    ApplyWidth,   // Задать ширину колонки (dial_proportion_)
-    Fullscreen,   // FullscreenWindow (кнопка Full на уровне Size)
-};
-
 struct RadialItem {
-    RadialAction action = RadialAction::None;
+    MenuAction action = MenuAction::None;
     const char* label = "";
     bool enabled = true;
-    bool alt_icon = false; // перечёркнутая версия иконки (Resume / Tile)
+    bool alt_icon = false; // перечёркнутая версия иконки (Resume / Float)
     double a0 = 0.0; // начало дуги (радианы)
     double a1 = 0.0; // конец дуги (радианы)
-    std::optional<Color> swatch; // цвет сектора для подменю Color
-};
-
-struct RadialResult {
-    RadialAction action = RadialAction::None;
-    std::optional<Color> color;
-    double width_proportion = 1.0;
 };
 
 // Состояние двухуровневого кругового меню, открывающегося при удержании ПКМ.
@@ -53,6 +34,8 @@ public:
     RadialLevel level() const { return level_; }
     double centerX() const { return cx_; }
     double centerY() const { return cy_; }
+    double openProgress() const { return open_progress_; }
+    bool stepAnimation(double dt);
     int hoveredIndex() const { return hovered_idx_; }
     bool applyToApp() const { return apply_to_app_; }
     const std::vector<RadialItem>& items() const { return items_; }
@@ -82,11 +65,13 @@ public:
         bool any_frozen,
         bool any_floating = false,
         double initial_width_prop = 0.5,
-        bool apply_to_app = false);
+        bool apply_to_app = false,
+        bool is_fullscreen = false);
+    bool isFullscreen() const { return is_fullscreen_; }
     // Обновляет активный сектор / шарик регулятора. Возвращает true, если состояние изменилось.
     bool updateCursor(double x, double y);
     // Закрывает меню и возвращает выбранное действие с параметрами.
-    RadialResult closeAndTakeResult();
+    MenuResult closeAndTakeResult();
     void cancel();
 
 private:
@@ -95,9 +80,11 @@ private:
 
     bool open_ = false;
     bool apply_to_app_ = false;
+    bool is_fullscreen_ = false;
     RadialLevel level_ = RadialLevel::Root;
     double cx_ = 0.0;
     double cy_ = 0.0;
+    double open_progress_ = 1.0;
     int hovered_idx_ = -1;
     std::vector<uint64_t> target_ids_;
     std::vector<RadialItem> items_;

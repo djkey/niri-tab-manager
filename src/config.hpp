@@ -15,6 +15,35 @@ struct Color {
     static Color hex(const std::string& str, double alpha_override = -1.0);
     // Создаёт цвет из значений 0..255 и прозрачности 0.0..1.0.
     static Color rgba(int r, int g, int b, double a);
+    // Форматирует цвет в строку "#RRGGBB" или "#RRGGBBAA" (если alpha < 1.0).
+    std::string toHex() const;
+};
+
+enum class KeyboardMode {
+    None,
+    OnDemand,
+    Exclusive,
+};
+
+enum class ContextMenuMode {
+    Radial,
+    List,
+};
+
+struct GeneralConfig {
+    KeyboardMode keyboard_mode = KeyboardMode::OnDemand;
+    ContextMenuMode context_menu = ContextMenuMode::Radial;
+    bool pass_through_top = false;
+};
+
+struct BindsConfig {
+    std::string app_select = "shift";
+    std::string row_select = "ctrl";
+    std::string multi_select = "alt";
+
+    // Отбрасывает дублирующиеся комбинации по порядку приоритета:
+    // app_select -> row_select -> multi_select.
+    void resolveConflicts();
 };
 
 struct LayoutConfig {
@@ -35,6 +64,11 @@ struct LayoutConfig {
     int card_radius = 4;
     int border_width = 2;
     int drop_indicator_width = 4;
+
+    // Возвращает безопасный коэффициент масштаба scale_k / 0.1 в диапазоне [0.05, 10.0].
+    double scaleRatio() const;
+    // Возвращает копию геометрии, пропорционально отмасштабированную по scale_k (база 0.1).
+    LayoutConfig scaled() const;
 };
 
 struct ThemeConfig {
@@ -105,14 +139,20 @@ struct ThemeConfig {
 };
 
 struct Config {
+    GeneralConfig general;
     LayoutConfig layout;
     ThemeConfig theme;
+    BindsConfig binds;
 
-    // Путь к ~/.config/niri-tab-manager/config.json
+    // Путь к config.ini ($XDG_CONFIG_HOME/nirimap/config.ini, иначе ~/.config/nirimap/config.ini, иначе "config.ini").
     static std::string defaultPath();
 
-    // Загружает конфиг из файла; если файла нет — оставляет дефолты.
+    // Загружает конфиг из INI-файла; если файла нет — создаёт дефолтную копию с комментариями.
+    // Для отсутствующих/закомментированных полей сохраняются встроенные дефолты.
     bool load(const std::string& path = defaultPath());
+
+    // Генерирует дефолтный config.ini с комментариями к каждому разделу и параметру.
+    bool writeDefault(const std::string& path = defaultPath()) const;
 };
 
 } // namespace tabmgr

@@ -29,6 +29,7 @@ struct MapLayout {
 
     int viewport_x = 0;
     int viewport_w = 192;
+    double open_progress = 1.0; // 0..1 для двухфазного появления/закрытия карты (scrim -> контент)
 
     std::vector<WorkspaceRow> rows;
 
@@ -39,7 +40,8 @@ struct MapLayout {
         int mon_h,
         double vertical_scroll_row,
         std::unordered_map<uint64_t, int>& view_left_cache,
-        const std::unordered_map<uint64_t, int>& col_scroll_map);
+        const std::unordered_map<uint64_t, int>& col_scroll_map,
+        const std::unordered_map<uint64_t, double>* row_slide_px = nullptr);
 
     double maxScrollRow(const Config& cfg) const;
     int rowIndexForActive() const;

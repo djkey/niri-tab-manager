@@ -7,8 +7,10 @@
 #include "renderer.hpp"
 
 #include <cairo/cairo.h>
+#include <chrono>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -41,16 +43,21 @@ public:
     void shutdown();
 
     int displayFd() const;
-    void dispatchPending();
+    bool dispatchPending();
     void flush();
 
     bool isVisible() const { return visible_; }
-    void show();
+    bool isClosing() const { return closing_; }
+    bool isPinned() const { return pinned_; }
+    void show(bool pinned = false);
     void hide();
+    void forceHide();
     void toggle();
 
     void markDirty();
     void redrawIfNeeded();
+    void applyConfigChanges(const Config& prev_cfg);
+    void stepAnimations();
 
     int monitorWidth() const { return width_; }
     int monitorHeight() const { return height_; }
@@ -62,6 +69,8 @@ private:
     ShmBuffer* acquireOverlayBuffer(int w, int h);
     void paintTriggerBuffer();
     void updateMods();
+    bool isBindActive(const std::string& bind) const;
+    void updateInputRegion();
     void handleInputResult(const InputResult& res);
 
     // Wayland listeners
@@ -93,6 +102,7 @@ private:
     static void onTriggerClosed(void* data, zwlr_layer_surface_v1* ls);
 
     static void onBufferRelease(void* data, wl_buffer* buffer);
+    static void onFrameDone(void* data, wl_callback* cb, uint32_t time);
 
     Config& cfg_;
     NiriIpc& niri_;
@@ -112,6 +122,7 @@ private:
     wl_surface* overlay_surface_ = nullptr;
     zwlr_layer_surface_v1* overlay_layer_ = nullptr;
     ShmBuffer overlay_bufs_[2];
+    wl_callback* frame_cb_ = nullptr;
     bool overlay_configured_ = false;
 
     wl_surface* trigger_surface_ = nullptr;
@@ -121,12 +132,11 @@ private:
 
     wl_surface* pointer_focus_ = nullptr;
     Modifiers mods_;
-    bool key_z_ = false;
-    bool key_x_ = false;
-    bool key_c_ = false;
+    std::unordered_set<uint32_t> held_scancodes_;
     bool mod_shift_ = false;
     bool mod_ctrl_ = false;
     bool mod_alt_ = false;
+    bool mod_super_ = false;
 
     xkb_context* xkb_ctx_ = nullptr;
     xkb_keymap* xkb_keymap_ = nullptr;
@@ -135,9 +145,17 @@ private:
     int width_ = 1920;
     int height_ = 1080;
     bool visible_ = false;
+    bool pinned_ = false;
     bool dirty_ = false;
+    bool closing_ = false;
+    bool overlay_animating_ = false;
+    double open_progress_ = 0.0;
+    int last_input_scrim_y_ = -1;
 
     std::unordered_map<uint64_t, int> view_left_cache_;
+    std::unordered_map<uint64_t, int> prev_spacer_x_;
+    std::chrono::steady_clock::time_point last_anim_time_{};
+    bool has_anim_time_ = false;
 
     double pending_axis_x_ = 0.0;
     double pending_axis_y_ = 0.0;

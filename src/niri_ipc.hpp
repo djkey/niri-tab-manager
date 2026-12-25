@@ -51,6 +51,11 @@ public:
     AppInfo* getOrCreateApp(const std::string& app_id);
     // Привязывает card.app к соответствующему AppInfo.
     void attachApp(WindowCard& card);
+    // Путь к app_colors.ini ($XDG_STATE_HOME/nirimap/app_colors.ini, иначе ~/.local/state/nirimap/app_colors.ini, иначе "app_colors.ini").
+    static std::string appColorsPath();
+    // Загружает и сохраняет пользовательские цвета программ (переживают перезапуск).
+    void loadAppColors(const std::string& path = appColorsPath());
+    void saveAppColors(const std::string& path = appColorsPath()) const;
     // Перечитывает текущий снимок столов и окон из $NIRI_SOCKET (нужно после группового переноса).
     void refreshSnapshot();
 
@@ -67,6 +72,7 @@ private:
     bool sendRequest(const nlohmann::json& req, nlohmann::json* reply = nullptr);
     bool sendAction(const nlohmann::json& action);
     bool applyEvent(const nlohmann::json& ev);
+    void replaceWindowsList(const nlohmann::json& list);
     void sortWorkspaces();
 
     std::string socket_path_;
@@ -76,6 +82,7 @@ private:
     std::vector<WindowCard> windows_;
     std::vector<WorkspaceInfo> workspaces_;
     std::unordered_map<std::string, std::unique_ptr<AppInfo>> apps_;
+    std::unordered_map<std::string, Color> saved_app_colors_;
 };
 
 } // namespace tabmgr

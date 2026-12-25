@@ -1,4 +1,5 @@
 #include "icon_cache.hpp"
+#include "string_util.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -86,6 +87,11 @@ std::string IconCache::findIconFile(const std::vector<std::string>& candidates) 
     std::error_code ec;
     for (const auto& name : candidates) {
         if (name.empty()) continue;
+        // Защита от path traversal в app_id / имени иконки.
+        if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
+            name.find("..") != std::string::npos) {
+            continue;
+        }
         for (const auto& dir : search_dirs_) {
             for (const char* ext : kExts) {
                 std::string p = dir + "/" + name + ext;
@@ -175,7 +181,7 @@ cairo_surface_t* IconCache::loadIconSurface(const std::string& path, int target_
 
 // Возвращает иконку из кэша по app_id; если её ещё нет — один раз загружает с диска и запоминает.
 cairo_surface_t* IconCache::get(const WindowCard& card, int target_size) {
-    std::string key = card.app_id.empty() ? "__default__" : card.app_id;
+    std::string key = card.app_id.empty() ? strutil::kUnknownAppKey : card.app_id;
     auto it = cache_.find(key);
     if (it != cache_.end()) return it->second;
 
@@ -183,6 +189,13 @@ cairo_surface_t* IconCache::get(const WindowCard& card, int target_size) {
     cairo_surface_t* surf = path.empty() ? nullptr : loadIconSurface(path, target_size);
     cache_[key] = surf;
     return surf;
+}
+
+// Прогревает кэш иконок (и внутреннюю инициализацию librsvg) для всех текущих окон при старте.
+void IconCache::warmup(const std::vector<WindowCard>& windows, int target_size) {
+    for (const auto& card : windows) {
+        (void)get(card, target_size);
+    }
 }
 
 } // namespace tabmgr

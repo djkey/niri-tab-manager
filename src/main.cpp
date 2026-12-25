@@ -21,10 +21,32 @@ void onSignal(int) {
     g_running = 0;
 }
 
+// Выводит справку по запуску демона nirimap.
+void printHelp() {
+    std::cout
+        << "Usage: nirimap [OPTION]\n\n"
+        << "2D scrolling tab manager daemon for Niri (pure Wayland, C++20).\n\n"
+        << "Options:\n"
+        << "  -h, --help, help   Show this help message\n\n"
+        << "Control the running daemon with nirimapctl:\n"
+        << "  toggle, open, pin, close, status, reload, reset, config\n\n"
+        << "Files:\n"
+        << "  Config:     ~/.config/nirimap/config.ini\n"
+        << "  App colors: ~/.local/state/nirimap/app_colors.ini\n";
+}
+
 } // namespace
 
-// Точка входа демона niri-tab-manager: инициализирует модули и крутит главный цикл poll().
-int main() {
+// Точка входа демона nirimap: инициализирует модули и крутит главный цикл poll().
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        std::string arg = argv[1];
+        if (arg == "-h" || arg == "--help" || arg == "help") {
+            printHelp();
+            return 0;
+        }
+    }
+
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
 
@@ -53,9 +75,17 @@ int main() {
         return 1;
     }
 
+    // Прогреваем кэш иконок, fontconfig/Pango и SVG-маски, чтобы первый показ карты был мгновенным.
+    icons.warmup(niri.windows(), 64);
+    renderer.warmup(cfg);
+
     auto handleCtl = [&](const std::string& cmd) -> std::string {
         if (cmd == "open") {
-            wayland.show();
+            wayland.show(false);
+            return "ok";
+        }
+        if (cmd == "pin") {
+            wayland.show(true);
             return "ok";
         }
         if (cmd == "close") {
@@ -67,20 +97,31 @@ int main() {
             return "ok";
         }
         if (cmd == "reload") {
-            cfg = tabmgr::Config{};
-            bool loaded = cfg.load();
-            wayland.markDirty();
+            tabmgr::Config prev = cfg;
+            tabmgr::Config fresh;
+            bool loaded = fresh.load();
+            cfg = std::move(fresh);
+            wayland.applyConfigChanges(prev);
             return loaded ? "ok" : "defaults";
+        }
+        if (cmd == "reset") {
+            tabmgr::Config prev = cfg;
+            tabmgr::Config fresh;
+            bool ok = fresh.writeDefault();
+            cfg = std::move(fresh);
+            wayland.applyConfigChanges(prev);
+            return ok ? "ok" : "err: failed to write config";
         }
         if (cmd == "status") {
             return std::string("{\"visible\":") + (wayland.isVisible() ? "true" : "false") +
+                   ",\"pinned\":" + (wayland.isPinned() ? "true" : "false") +
                    ",\"windows\":" + std::to_string(niri.windows().size()) +
                    ",\"workspaces\":" + std::to_string(niri.workspaces().size()) + "}";
         }
         return "err: unknown command";
     };
 
-    std::cout << "[niri-tab-manager] started (socket: " << tabmgr::CtlServer::defaultSocketPath() << ")\n";
+    std::cout << "[nirimap] started (socket: " << tabmgr::CtlServer::defaultSocketPath() << ")\n";
 
     while (g_running) {
         wayland.redrawIfNeeded();
@@ -94,25 +135,42 @@ int main() {
             fds.push_back({niri_fd, POLLIN, 0});
         }
 
-        int ret = ::poll(fds.data(), fds.size(), -1);
+        // В покое спим бесконечно (-1, 0% CPU): при анимациях нас будит wl_surface_frame().
+        // При закрытии (closing) ставим 16 мс, чтобы карта гарантированно закрылась даже без frame callback.
+        // Если соединение с Niri потеряно (niri_fd < 0), пробуем переподключиться раз в 2 секунды.
+        int timeout_ms = wayland.isClosing() ? 16 : (niri_fd < 0 ? 2000 : -1);
+        int ret = ::poll(fds.data(), fds.size(), timeout_ms);
         if (ret < 0) {
             if (errno == EINTR) continue;
             break;
         }
+        if (ret == 0) {
+            if (wayland.isClosing()) {
+                wayland.stepAnimations();
+            } else if (niri_fd < 0) {
+                layout.rows.clear();
+                if (niri.connect()) wayland.markDirty();
+            }
+            continue;
+        }
 
         if (fds[0].revents & (POLLIN | POLLERR | POLLHUP)) {
             if (fds[0].revents & (POLLERR | POLLHUP)) break;
-            wayland.dispatchPending();
+            if (!wayland.dispatchPending()) break;
         }
         if (fds[1].revents & POLLIN) {
             ctl.acceptAndHandle(handleCtl);
         }
         if (niri_fd >= 0 && fds.size() > 2 && (fds[2].revents & (POLLIN | POLLERR | POLLHUP))) {
             if (niri.processEvents()) {
+                // processEvents() может пересоздать vector windows_ — сбрасываем устаревшие WindowCard*.
+                layout.rows.clear();
                 wayland.markDirty();
             }
             if (niri.eventFd() < 0) {
+                layout.rows.clear();
                 niri.connect();
+                wayland.markDirty();
             }
         }
     }

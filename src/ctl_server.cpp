@@ -1,4 +1,5 @@
 #include "ctl_server.hpp"
+#include "paths.hpp"
 
 #include <cerrno>
 #include <cstdlib>
@@ -15,12 +16,9 @@ CtlServer::~CtlServer() {
     stop();
 }
 
-// Возвращает путь к UNIX-сокету управления ($XDG_RUNTIME_DIR/niri-tab-manager.sock, иначе /tmp/niri-tab-manager.sock).
+// Возвращает путь к UNIX-сокету управления ($XDG_RUNTIME_DIR/nirimap.sock, иначе /tmp/nirimap-<uid>.sock).
 std::string CtlServer::defaultSocketPath() {
-    if (const char* xdg = std::getenv("XDG_RUNTIME_DIR"); xdg && *xdg) {
-        return std::string(xdg) + "/niri-tab-manager.sock";
-    }
-    return "/tmp/niri-tab-manager.sock";
+    return paths::defaultSocketPath();
 }
 
 // Создаёт и начинает слушать неблокирующий UNIX-сокет управления.

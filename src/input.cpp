@@ -2,6 +2,7 @@
 #include "process_control.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -12,12 +13,172 @@ void InputController::reset(const MapLayout& layout, uint64_t active_win_id) {
     drag_ = {};
     drop_target_ = {};
     radial_menu_.cancel();
+    list_menu_.cancel();
     multi_selected_.clear();
     new_ws_hovered_ = false;
+    new_ws_hover_t_ = 0.0;
     hovered_card_id_ = 0;
     initial_active_win_id_ = active_win_id;
     col_scroll_map_.clear();
+    row_slide_px_.clear();
+    drop_anim_ = {};
+    closing_cards_.clear();
+    animating_ = false;
     vscroll_row_ = static_cast<double>(layout.rowIndexForActive());
+    vscroll_target_ = vscroll_row_;
+}
+
+// Добавляет начальное смещение (в пикселях) для плавного горизонтального сдвига строки.
+void InputController::seedRowSlide(uint64_t ws_id, double delta_px) {
+    if (std::abs(delta_px) < 1.0) return;
+    row_slide_px_[ws_id] += delta_px;
+    animating_ = true;
+}
+
+// Запускает анимацию наклона (как будто карточка потеряла одну опору) для закрываемых окон.
+void InputController::startClosingAnim(const std::vector<uint64_t>& ids, const NiriIpc& niri) {
+    for (uint64_t id : ids) {
+        if (closing_cards_.count(id) > 0) continue;
+        if (const WindowCard* w = niri.findWindowById(id)) {
+            if (w->rect.w <= 0 || w->rect.h <= 0) continue;
+            ClosingCardAnim anim;
+            anim.card = *w;
+            closing_cards_.emplace(id, std::move(anim));
+            animating_ = true;
+        }
+    }
+}
+
+// Проверяет, есть ли среди закрываемых карточек окно, уже пропавшее из Niri.
+bool InputController::hasPendingClosingFade(const NiriIpc& niri) const {
+    for (const auto& [id, anim] : closing_cards_) {
+        if (anim.gone_from_niri || niri.findWindowById(id) == nullptr) return true;
+    }
+    return false;
+}
+
+// Продвигает анимации: скролл и hover (ease-out), раскрытие radial/list меню, доводку drag и наклон/fade закрываемых карточек.
+bool InputController::stepAnimations(double dt, NiriIpc& niri, const MapLayout& layout) {
+    if (dt <= 0.0) return animating_;
+    if (dt > 0.05) dt = 0.05; // защита от скачков после паузы
+
+    bool any_active = false;
+    bool changed = false;
+
+    // 1. Вертикальный скролл (ease-out к vscroll_target_)
+    const double v_factor = 1.0 - std::exp(-18.0 * dt);
+    if (std::abs(vscroll_target_ - vscroll_row_) > 0.002) {
+        vscroll_row_ += (vscroll_target_ - vscroll_row_) * v_factor;
+        any_active = true;
+        changed = true;
+    } else if (vscroll_row_ != vscroll_target_) {
+        vscroll_row_ = vscroll_target_;
+        changed = true;
+    }
+
+    // 2. Горизонтальный сдвиг строк (плавное затухание смещения к 0)
+    const double h_factor = 1.0 - std::exp(-18.0 * dt);
+    for (auto it = row_slide_px_.begin(); it != row_slide_px_.end(); ) {
+        if (std::abs(it->second) > 0.5) {
+            it->second *= (1.0 - h_factor);
+            any_active = true;
+            changed = true;
+            ++it;
+        } else {
+            it = row_slide_px_.erase(it);
+            changed = true;
+        }
+    }
+
+    // 3. Hover-подсветка карточек и слота "+ New"
+    const double hover_factor = 1.0 - std::exp(-22.0 * dt);
+    for (auto& w : niri.windowsMut()) {
+        double target = w.is_hovered ? 1.0 : 0.0;
+        if (std::abs(target - w.hover_t) > 0.005) {
+            w.hover_t += (target - w.hover_t) * hover_factor;
+            any_active = true;
+            changed = true;
+        } else if (w.hover_t != target) {
+            w.hover_t = target;
+            changed = true;
+        }
+    }
+    double new_target = new_ws_hovered_ ? 1.0 : 0.0;
+    if (std::abs(new_target - new_ws_hover_t_) > 0.005) {
+        new_ws_hover_t_ += (new_target - new_ws_hover_t_) * hover_factor;
+        any_active = true;
+        changed = true;
+    } else if (new_ws_hover_t_ != new_target) {
+        new_ws_hover_t_ = new_target;
+        changed = true;
+    }
+
+    // 4. Мягкая доводка карточки после отпускания drag-and-drop
+    if (drop_anim_.active) {
+        drop_anim_.elapsed += dt;
+        // Обновляем цель по реальному положению карточки в layout, если Niri уже перенёс окно.
+        for (const auto& row : layout.rows) {
+            for (const auto& rc : row.cards) {
+                if (rc.card && rc.card->id == drop_anim_.target_id) {
+                    drop_anim_.target_x = rc.card->rect.x;
+                    drop_anim_.target_y = rc.card->rect.y;
+                    break;
+                }
+            }
+        }
+        if (drop_anim_.elapsed >= drop_anim_.duration) {
+            drop_anim_ = {};
+            changed = true;
+        } else {
+            any_active = true;
+            changed = true;
+        }
+    }
+
+    // 5. Круговое раскрытие меню ПКМ (1-й и 2-й уровни)
+    if (radial_menu_.isOpen() && radial_menu_.stepAnimation(dt)) {
+        any_active = true;
+        changed = true;
+    }
+
+    // 5b. Выпадающая анимация списка list-меню и его подменю (от 1-го пункта вниз)
+    if (list_menu_.isOpen() && list_menu_.stepAnimation(dt)) {
+        any_active = true;
+        changed = true;
+    }
+
+    // 6. Карточки, закрываемые через СКМ / HardKill:
+    //    - tilt_t быстро доходит до 1.0 и НЕ замедляется;
+    //    - fade_t запускается только когда окно реально исчезло из Niri.
+    constexpr double kTiltDuration = 0.16;
+    constexpr double kFadeDuration = 0.18;
+    for (auto it = closing_cards_.begin(); it != closing_cards_.end(); ) {
+        auto& anim = it->second;
+        if (const WindowCard* live = niri.findWindowById(it->first)) {
+            if (live->rect.w > 0 && live->rect.h > 0) anim.card.rect = live->rect;
+        } else {
+            anim.gone_from_niri = true;
+        }
+
+        if (anim.tilt_t < 1.0) {
+            anim.tilt_t = std::min(1.0, anim.tilt_t + dt / kTiltDuration);
+            any_active = true;
+            changed = true;
+        }
+        if (anim.gone_from_niri) {
+            anim.fade_t = std::min(1.0, anim.fade_t + dt / kFadeDuration);
+            changed = true;
+            if (anim.fade_t >= 1.0) {
+                it = closing_cards_.erase(it);
+                continue;
+            }
+            any_active = true;
+        }
+        ++it;
+    }
+
+    animating_ = any_active;
+    return changed;
 }
 
 // Синхронизирует флаг is_selected на всех карточках:
@@ -41,7 +202,7 @@ void InputController::syncSelectionFlags(const MapLayout&, NiriIpc& niri) const 
     }
 }
 
-// Единая функция выбора целевых окон для ЛКМ, СКМ и ПКМ по модификаторам Shift/Ctrl/Alt.
+// Единая функция выбора целевых окон для ЛКМ, СКМ и ПКМ по активным биндам выбора ([binds]).
 std::vector<uint64_t> InputController::resolveTargetWindows(
     const WindowCard* card,
     const Modifiers& mods,
@@ -70,14 +231,14 @@ std::vector<uint64_t> InputController::resolveTargetWindows(
     return result;
 }
 
-// Обновляет активные модификаторы. При отпускании Alt без активного drag сбрасывает мультивыбор.
+// Обновляет активные модификаторы. При отпускании multi_select без активного drag и открытого меню сбрасывает мультивыбор.
 InputResult InputController::onModifiersChanged(const Modifiers& mods, MapLayout& layout, NiriIpc& niri) {
     InputResult res;
     bool alt_released = mods_.alt && !mods.alt;
     bool changed = (mods_.shift != mods.shift) || (mods_.ctrl != mods.ctrl) || (mods_.alt != mods.alt);
     mods_ = mods;
 
-    if (alt_released && !drag_.active_press && !radial_menu_.isOpen() && !multi_selected_.empty()) {
+    if (alt_released && !drag_.active_press && !isAnyMenuOpen() && !multi_selected_.empty()) {
         multi_selected_.clear();
         res.dirty = true;
     }
@@ -88,14 +249,27 @@ InputResult InputController::onModifiersChanged(const Modifiers& mods, MapLayout
     return res;
 }
 
-// Обрабатывает движение курсора: обновление кругового меню, drag-and-drop или hover.
+// Обрабатывает движение курсора: обновление radial/list меню, drag-and-drop или hover.
 InputResult InputController::onPointerMotion(double x, double y, MapLayout& layout, NiriIpc& niri, const Config& cfg) {
     InputResult res;
     cursor_x_ = x;
     cursor_y_ = y;
 
     if (radial_menu_.isOpen()) {
-        if (radial_menu_.updateCursor(x, y)) res.dirty = true;
+        if (radial_menu_.updateCursor(x, y)) {
+            if (radial_menu_.openProgress() < 1.0) animating_ = true;
+            res.dirty = true;
+        }
+        return res;
+    }
+
+    if (list_menu_.isOpen()) {
+        if (list_menu_.updateCursor(x, y, layout.monitor_w, layout.monitor_h)) {
+            if (list_menu_.openProgress() < 1.0 || list_menu_.subOpenProgress() < 1.0) {
+                animating_ = true;
+            }
+            res.dirty = true;
+        }
         return res;
     }
 
@@ -132,6 +306,7 @@ InputResult InputController::onPointerMotion(double x, double y, MapLayout& layo
         if (mods_.shift || mods_.ctrl) {
             syncSelectionFlags(layout, niri);
         }
+        animating_ = true;
         res.dirty = true;
     }
     return res;
@@ -176,16 +351,16 @@ int InputController::computeTargetColIndex(
     return right_col;
 }
 
-// Выполняет действие, выбранное в круговом меню (1-го или 2-го уровня), для всех целевых окон.
-void InputController::applyRadialResult(
-    const RadialResult& rr,
+// Выполняет действие, выбранное в любом контекстном меню (RadialMenu или ListMenu), для всех целевых окон.
+void InputController::applyMenuResult(
+    const MenuResult& rr,
     const std::vector<uint64_t>& ids,
     bool apply_to_app,
     NiriIpc& niri) {
-    RadialAction act = rr.action;
-    if (act == RadialAction::None || ids.empty()) return;
+    MenuAction act = rr.action;
+    if (act == MenuAction::None || ids.empty()) return;
 
-    if (act == RadialAction::Freeze) {
+    if (act == MenuAction::Freeze) {
         std::vector<int32_t> pids;
         bool any_frozen = false;
         for (uint64_t id : ids) {
@@ -198,68 +373,88 @@ void InputController::applyRadialResult(
         return;
     }
 
-    if (act == RadialAction::HardKill) {
+    if (act == MenuAction::HardKill) {
         std::vector<int32_t> pids;
         for (uint64_t id : ids) {
             if (const WindowCard* w = niri.findWindowById(id)) {
                 if (w->pid > 0) pids.push_back(w->pid);
             }
         }
+        startClosingAnim(ids, niri);
         process_control::hardKill(pids);
         return;
     }
 
-    if (act == RadialAction::ToggleFloat) {
+    if (act == MenuAction::ToggleFloat) {
         for (uint64_t id : ids) {
             niri.toggleWindowFloating(id);
         }
         return;
     }
 
-    if (act == RadialAction::Fullscreen && ids.size() == 1) {
+    if (act == MenuAction::Fullscreen && ids.size() == 1) {
         niri.fullscreenWindow(ids.front());
         return;
     }
 
-    if (act == RadialAction::ApplyWidth && ids.size() == 1) {
+    if (act == MenuAction::ApplyWidth && ids.size() == 1) {
         niri.setWindowWidthProportion(ids.front(), rr.width_proportion);
         return;
     }
 
-    if (act == RadialAction::ApplyColor && rr.color.has_value()) {
+    if (act == MenuAction::ApplyColor && rr.color.has_value()) {
+        bool saved_any = false;
         for (uint64_t id : ids) {
             for (auto& w : niri.windowsMut()) {
                 if (w.id != id) continue;
                 if (w.app && apply_to_app) {
                     w.app->custom_color = rr.color;
                     w.custom_color.reset();
+                    saved_any = true;
                 } else {
                     w.custom_color = rr.color;
                 }
                 break;
             }
         }
+        if (saved_any) niri.saveAppColors();
         return;
     }
 
-    if (act == RadialAction::ResetColor) {
+    if (act == MenuAction::ResetColor) {
+        bool saved_any = false;
         for (uint64_t id : ids) {
             for (auto& w : niri.windowsMut()) {
                 if (w.id != id) continue;
                 w.custom_color.reset();
-                if (w.app) w.app->custom_color.reset();
+                if (w.app && apply_to_app) {
+                    w.app->custom_color.reset();
+                    saved_any = true;
+                }
                 break;
             }
         }
+        if (saved_any) niri.saveAppColors();
         return;
     }
 }
 
 // СКМ — мягкое закрытие (CloseWindow) для выбранного окна или группы.
+// Если открыто list-меню — закрываем его и сразу выполняем действие.
 InputResult InputController::handleMiddleClick(int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri) {
     InputResult res;
+    if (radial_menu_.isOpen()) {
+        radial_menu_.cancel();
+        res.dirty = true;
+        return res;
+    }
+    if (list_menu_.isOpen()) {
+        list_menu_.cancel();
+        res.dirty = true;
+    }
     if (WindowCard* card = layout.hitTestCard(ix, iy)) {
         auto targets = resolveTargetWindows(card, mods, niri);
+        startClosingAnim(targets, niri);
         for (uint64_t id : targets) niri.closeWindow(id);
         if (!mods.alt && !multi_selected_.empty()) {
             multi_selected_.clear();
@@ -270,11 +465,14 @@ InputResult InputController::handleMiddleClick(int ix, int iy, const Modifiers& 
     return res;
 }
 
-// ПКМ — круговое меню (работает, пока зажата ПКМ).
-InputResult InputController::handleRightButton(bool pressed, int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri) {
+// ПКМ — круговое меню (context_menu = radial) или классический список (context_menu = list).
+InputResult InputController::handleRightButton(
+    bool pressed, int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri, const Config& cfg) {
     InputResult res;
     if (pressed) {
         if (WindowCard* card = layout.hitTestCard(ix, iy)) {
+            drag_ = {};
+            drop_target_ = {};
             auto targets = resolveTargetWindows(card, mods, niri);
             bool any_frozen = false;
             bool any_floating = false;
@@ -284,11 +482,32 @@ InputResult InputController::handleRightButton(bool pressed, int ix, int iy, con
                     if (w->is_floating) any_floating = true;
                 }
             }
+            bool apply_to_app = (targets.size() == 1 && !mods.ctrl) || mods.shift;
+            bool is_fs = false;
+            if (targets.size() == 1) {
+                if (const WindowCard* w = niri.findWindowById(targets.front())) {
+                    is_fs = w->is_fullscreen;
+                }
+            }
+
+            if (cfg.general.context_menu == ContextMenuMode::List) {
+                radial_menu_.cancel();
+                list_menu_.open(cursor_x_, cursor_y_, layout.monitor_w, layout.monitor_h,
+                                std::move(targets), any_frozen, any_floating, apply_to_app, is_fs);
+                animating_ = true;
+                res.dirty = true;
+                return res;
+            }
+
+            list_menu_.cancel();
             double init_prop = (card->tile_w > 0 && layout.monitor_w > 0)
                 ? (static_cast<double>(card->tile_w) / static_cast<double>(layout.monitor_w))
                 : 0.5;
-            bool apply_to_app = (targets.size() == 1) || mods.shift;
-            radial_menu_.open(cursor_x_, cursor_y_, std::move(targets), any_frozen, any_floating, init_prop, apply_to_app);
+            radial_menu_.open(cursor_x_, cursor_y_, std::move(targets), any_frozen, any_floating, init_prop, apply_to_app, is_fs);
+            animating_ = true;
+            res.dirty = true;
+        } else if (list_menu_.isOpen()) {
+            list_menu_.cancel();
             res.dirty = true;
         }
         return res;
@@ -297,8 +516,8 @@ InputResult InputController::handleRightButton(bool pressed, int ix, int iy, con
     if (radial_menu_.isOpen()) {
         auto targets = radial_menu_.targetWindowIds();
         bool apply_to_app = radial_menu_.applyToApp();
-        RadialResult rr = radial_menu_.closeAndTakeResult();
-        applyRadialResult(rr, targets, apply_to_app, niri);
+        MenuResult rr = radial_menu_.closeAndTakeResult();
+        applyMenuResult(rr, targets, apply_to_app, niri);
         if (!mods.alt && !multi_selected_.empty()) {
             multi_selected_.clear();
             syncSelectionFlags(layout, niri);
@@ -310,10 +529,32 @@ InputResult InputController::handleRightButton(bool pressed, int ix, int iy, con
 
 // ЛКМ — фокус, Alt-мультивыбор, "+ New", перетаскивание одного окна/группы или закрытие кликом мимо.
 InputResult InputController::handleLeftButton(
-    bool pressed, int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri, const Config& cfg) {
+    bool pressed, int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri, const Config& cfg, bool close_on_empty_click) {
     InputResult res;
 
     if (pressed) {
+        if (list_menu_.isOpen()) {
+            // Если клик внутри панели меню/подменю — обрабатываем пункт (или поглощаем бортик/disabled/заголовок).
+            if (list_menu_.containsPoint(cursor_x_, cursor_y_)) {
+                MenuResult rr;
+                std::vector<uint64_t> targets;
+                bool apply_to_app = false;
+                if (list_menu_.handleClick(rr, targets, apply_to_app)) {
+                    if (rr.action != MenuAction::None) {
+                        applyMenuResult(rr, targets, apply_to_app, niri);
+                        if (!mods.alt && !multi_selected_.empty()) {
+                            multi_selected_.clear();
+                            syncSelectionFlags(layout, niri);
+                        }
+                    }
+                    res.dirty = true;
+                }
+                return res;
+            }
+            // Клик мимо меню — закрываем список и сразу продолжаем обычное действие (фокус/drag/закрытие карты).
+            list_menu_.cancel();
+            res.dirty = true;
+        }
         if (WindowCard* card = layout.hitTestCard(ix, iy)) {
             drag_.active_press = true;
             drag_.is_dragging = false;
@@ -349,7 +590,8 @@ InputResult InputController::handleLeftButton(
         drop_target_ = {};
         multi_selected_.clear();
         syncSelectionFlags(layout, niri);
-        res.request_close = true;
+        if (close_on_empty_click) res.request_close = true;
+        else res.dirty = true;
         return res;
     }
 
@@ -380,6 +622,20 @@ InputResult InputController::handleLeftButton(
                         ids[i], target_ws_idx, col_idx + static_cast<int>(i),
                         initial_active_win_id_, layout.monitor_w, cfg.layout);
                 }
+            }
+            if (drop_target_.valid && drag_.ghost_card && !drag_.moving_ids.empty()) {
+                drop_anim_.active = true;
+                drop_anim_.target_id = drag_.moving_ids[0];
+                drop_anim_.card = drag_.ghost_card;
+                drop_anim_.start_x = cursor_x_ - drag_.grab_offset_x;
+                drop_anim_.start_y = cursor_y_ - drag_.grab_offset_y;
+                drop_anim_.target_x = drop_target_.indicator_x;
+                drop_anim_.target_y = drop_target_.indicator_y;
+                drop_anim_.w = drag_.ghost_w;
+                drop_anim_.h = drag_.ghost_h;
+                drop_anim_.elapsed = 0.0;
+                drop_anim_.duration = 0.16;
+                animating_ = true;
             }
         }
         drag_ = {};
@@ -427,20 +683,27 @@ InputResult InputController::onPointerButton(
     const Modifiers& mods,
     MapLayout& layout,
     NiriIpc& niri,
-    const Config& cfg) {
+    const Config& cfg,
+    bool close_on_empty_click) {
     mods_ = mods;
     int ix = static_cast<int>(cursor_x_);
     int iy = static_cast<int>(cursor_y_);
 
     if (button == BTN_MIDDLE) return pressed ? handleMiddleClick(ix, iy, mods, layout, niri) : InputResult{};
-    if (button == BTN_RIGHT)  return handleRightButton(pressed, ix, iy, mods, layout, niri);
-    if (button == BTN_LEFT)   return handleLeftButton(pressed, ix, iy, mods, layout, niri, cfg);
+    if (button == BTN_RIGHT)  return handleRightButton(pressed, ix, iy, mods, layout, niri, cfg);
+    if (button == BTN_LEFT)   return handleLeftButton(pressed, ix, iy, mods, layout, niri, cfg, close_on_empty_click);
     return InputResult{};
 }
 
 // Обрабатывает прокрутку: обычная — вверх/вниз по столам, с Shift/горизонтальная — по окнам строки.
+// Если открыто list-меню — закрывает его и сразу выполняет прокрутку.
 InputResult InputController::onScroll(double dx, double dy, bool shift_held, MapLayout& layout, const Config& cfg) {
     InputResult res;
+    if (radial_menu_.isOpen()) return res;
+    if (list_menu_.isOpen()) {
+        list_menu_.cancel();
+        res.dirty = true;
+    }
     bool horizontal = shift_held || (std::abs(dx) > std::abs(dy) && std::abs(dx) > 0.1);
 
     if (horizontal) {
@@ -459,6 +722,7 @@ InputResult InputController::onScroll(double dx, double dy, bool shift_held, Map
             if (next_scroll == cur_scroll) return res;
 
             col_scroll_map_[row.ws_id] = next_scroll;
+            animating_ = true;
             res.dirty = true;
             return res;
         }
@@ -467,23 +731,30 @@ InputResult InputController::onScroll(double dx, double dy, bool shift_held, Map
 
     double max_row = layout.maxScrollRow(cfg);
     double step = (dy > 0) ? 1.0 : (dy < 0 ? -1.0 : 0.0);
-    double next = std::max(0.0, std::min(max_row, vscroll_row_ + step));
-    if (next != vscroll_row_) {
-        vscroll_row_ = next;
+    double next = std::max(0.0, std::min(max_row, vscroll_target_ + step));
+    if (next != vscroll_target_ || next != vscroll_row_) {
+        vscroll_target_ = next;
+        animating_ = true;
         res.dirty = true;
     }
     return res;
 }
 
-// Обрабатывает клавиши: Esc/Enter закрывают, вверх/вниз скроллят столы, влево/вправо/Tab меняют фокус.
+// Обрабатывает клавиши: Esc закрывает открытое меню (radial или list) или карту, Enter закрывает карту,
+// вверх/вниз скроллят столы, влево/вправо/Tab меняют фокус.
 InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& layout, NiriIpc& niri, const Config& cfg) {
     InputResult res;
     if (!pressed) return res;
 
     if (keysym == XKB_KEY_Escape) {
+        if (isAnyMenuOpen()) {
+            radial_menu_.cancel();
+            list_menu_.cancel();
+            res.dirty = true;
+            return res;
+        }
         drag_ = {};
         drop_target_ = {};
-        radial_menu_.cancel();
         multi_selected_.clear();
         syncSelectionFlags(layout, niri);
         res.request_close = true;
@@ -491,16 +762,18 @@ InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& lay
     }
 
     if (keysym == XKB_KEY_Return || keysym == XKB_KEY_KP_Enter) {
+        if (isAnyMenuOpen()) return res;
         res.request_close = true;
         return res;
     }
 
     if (keysym == XKB_KEY_Up || keysym == XKB_KEY_Down) {
         double max_row = layout.maxScrollRow(cfg);
-        double next = vscroll_row_ + (keysym == XKB_KEY_Down ? 1.0 : -1.0);
+        double next = vscroll_target_ + (keysym == XKB_KEY_Down ? 1.0 : -1.0);
         next = std::max(0.0, std::min(max_row, next));
-        if (next != vscroll_row_) {
-            vscroll_row_ = next;
+        if (next != vscroll_target_ || next != vscroll_row_) {
+            vscroll_target_ = next;
+            animating_ = true;
             res.dirty = true;
         }
         return res;
