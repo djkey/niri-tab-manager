@@ -1,11 +1,12 @@
-#include "config.hpp"
-#include "ctl_server.hpp"
-#include "icon_cache.hpp"
-#include "input.hpp"
-#include "layout.hpp"
-#include "niri_ipc.hpp"
-#include "renderer.hpp"
-#include "wayland_app.hpp"
+#include "core/config.hpp"
+#include "core/paths.hpp"
+#include "ipc/ctl_server.hpp"
+#include "ui/icon_cache.hpp"
+#include "input/input.hpp"
+#include "model/layout.hpp"
+#include "ipc/niri_ipc.hpp"
+#include "ui/renderer.hpp"
+#include "ui/wayland_app.hpp"
 
 #include <csignal>
 #include <iostream>
@@ -31,8 +32,8 @@ void printHelp() {
         << "Control the running daemon with nirimapctl:\n"
         << "  toggle, open, pin, close, status, reload, reset, config\n\n"
         << "Files:\n"
-        << "  Config:     ~/.config/nirimap/config.ini\n"
-        << "  App colors: ~/.local/state/nirimap/app_colors.ini\n";
+        << "  Config:     " << tabmgr::paths::defaultConfigPath() << "\n"
+        << "  App colors: " << tabmgr::paths::defaultAppColorsPath() << "\n";
 }
 
 } // namespace
@@ -54,6 +55,7 @@ int main(int argc, char** argv) {
     cfg.load();
 
     tabmgr::NiriIpc niri;
+    niri.applyAppOverrides(cfg.apps);
     if (!niri.connect()) {
         std::cerr << "[main] Warning: initial Niri IPC connection failed\n";
     }
@@ -65,6 +67,7 @@ int main(int argc, char** argv) {
     }
 
     tabmgr::IconCache icons;
+    icons.setIconPack(cfg.general.icon_pack);
     tabmgr::MapLayout layout;
     tabmgr::InputController input;
     tabmgr::Renderer renderer(icons);
@@ -96,20 +99,23 @@ int main(int argc, char** argv) {
             wayland.toggle();
             return "ok";
         }
-        if (cmd == "reload") {
+        auto applyReloaded = [&](tabmgr::Config fresh) {
             tabmgr::Config prev = cfg;
+            cfg = std::move(fresh);
+            niri.applyAppOverrides(cfg.apps);
+            icons.setIconPack(cfg.general.icon_pack);
+            wayland.applyConfigChanges(prev);
+        };
+        if (cmd == "reload") {
             tabmgr::Config fresh;
             bool loaded = fresh.load();
-            cfg = std::move(fresh);
-            wayland.applyConfigChanges(prev);
+            applyReloaded(std::move(fresh));
             return loaded ? "ok" : "defaults";
         }
         if (cmd == "reset") {
-            tabmgr::Config prev = cfg;
             tabmgr::Config fresh;
             bool ok = fresh.writeDefault();
-            cfg = std::move(fresh);
-            wayland.applyConfigChanges(prev);
+            applyReloaded(std::move(fresh));
             return ok ? "ok" : "err: failed to write config";
         }
         if (cmd == "status") {
@@ -121,10 +127,11 @@ int main(int argc, char** argv) {
         return "err: unknown command";
     };
 
-    std::cout << "[nirimap] started (socket: " << tabmgr::CtlServer::defaultSocketPath() << ")\n";
+    std::cout << "[nirimap] started (socket: " << tabmgr::paths::defaultSocketPath() << ")\n";
 
     while (g_running) {
         wayland.redrawIfNeeded();
+        if (!wayland.prepareRead()) break;
         wayland.flush();
 
         std::vector<pollfd> fds;
@@ -137,17 +144,20 @@ int main(int argc, char** argv) {
 
         // В покое спим бесконечно (-1, 0% CPU): при анимациях нас будит wl_surface_frame().
         // При закрытии (closing) ставим 16 мс, чтобы карта гарантированно закрылась даже без frame callback.
+        // В режиме hover-триггера просыпаемся к концу hover_delay_ms.
         // Если соединение с Niri потеряно (niri_fd < 0), пробуем переподключиться раз в 2 секунды.
-        int timeout_ms = wayland.isClosing() ? 16 : (niri_fd < 0 ? 2000 : -1);
+        int timeout_ms = wayland.nextTimeoutMs();
+        if (timeout_ms < 0 && niri_fd < 0) timeout_ms = 2000;
         int ret = ::poll(fds.data(), fds.size(), timeout_ms);
         if (ret < 0) {
+            wayland.cancelRead();
             if (errno == EINTR) continue;
             break;
         }
         if (ret == 0) {
-            if (wayland.isClosing()) {
-                wayland.stepAnimations();
-            } else if (niri_fd < 0) {
+            wayland.cancelRead();
+            wayland.handleTimeout();
+            if (!wayland.isClosing() && niri_fd < 0) {
                 layout.rows.clear();
                 if (niri.connect()) wayland.markDirty();
             }
@@ -155,8 +165,13 @@ int main(int argc, char** argv) {
         }
 
         if (fds[0].revents & (POLLIN | POLLERR | POLLHUP)) {
-            if (fds[0].revents & (POLLERR | POLLHUP)) break;
-            if (!wayland.dispatchPending()) break;
+            if (fds[0].revents & (POLLERR | POLLHUP)) {
+                wayland.cancelRead();
+                break;
+            }
+            if (!wayland.readAndDispatch()) break;
+        } else {
+            wayland.cancelRead();
         }
         if (fds[1].revents & POLLIN) {
             ctl.acceptAndHandle(handleCtl);

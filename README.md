@@ -2,14 +2,14 @@
 
 Fast, lightweight 2D workspace & window tab manager for **Niri**, written in C++20 on pure Wayland (`wlr-layer-shell`) with Cairo/Pango rendering and direct `$NIRI_SOCKET` IPC.
 
-## Features (v1.2)
+## Features (v1.3)
 - **Zero subprocesses, 0% idle CPU:** single-threaded `poll()` loop over `$NIRI_SOCKET` (`EventStream`), Wayland fd, and control socket.
 - **Direct Niri integration:** proportional 2D workspace map (rows = workspaces, columns = windows) with viewport reconstruction and active/anchor highlighting.
 - **Drag-and-drop:** reorder windows inside a row, move across workspaces, or drop onto `+ New` while preserving viewport position.
 - **Smooth display:** double-buffered SHM rendering, cached SVG/PNG background icons, ellipsized multi-line titles, vertical and horizontal (`Shift + scroll`) scrolling.
 - **3 trigger methods:**
   1. Hotkey via `nirimapctl toggle`
-  2. Clickable 3 px bottom screen trigger
+  2. Configurable screen edge/corner trigger (`[trigger]` in `config.ini`: `none | click | hover`, 3 px bottom by default)
   3. Direct UNIX control socket (`$XDG_RUNTIME_DIR/nirimap.sock`)
 
 ## Build
@@ -44,7 +44,7 @@ This installs two binaries: `nirimap` and `nirimapctl`.
 **With Flakes:**
 ```nix
 # In flake.nix inputs:
-inputs.nirimap.url = "github:djkey/niri-tab-manager/v1.2.0";
+inputs.nirimap.url = "github:djkey/niri-tab-manager/v1.3.0";
 
 # In environment.systemPackages (or home.packages):
 inputs.nirimap.packages.${pkgs.system}.default
@@ -55,7 +55,7 @@ inputs.nirimap.packages.${pkgs.system}.default
 nirimap = pkgs.callPackage (pkgs.fetchFromGitHub {
   owner = "djkey";
   repo = "niri-tab-manager"; # GitHub repository slug
-  rev = "v1.2.0";
+  rev = "v1.3.0";
   hash = pkgs.lib.fakeHash; # replace with the real hash Nix prints on first build
 }) {};
 ```

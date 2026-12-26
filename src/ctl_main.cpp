@@ -1,15 +1,17 @@
 // Крошечный клиент управления демоном nirimap (без GUI-зависимостей).
 // Использование: nirimapctl [toggle|open|pin|close|status|reload|reset|config|help]
 
-#include "paths.hpp"
+#include "core/paths.hpp"
 
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -50,7 +52,18 @@ int main(int argc, char** argv) {
         const char* editor = std::getenv("VISUAL");
         if (!editor || !*editor) editor = std::getenv("EDITOR");
         if (editor && *editor) {
-            ::execlp(editor, editor, "--", cfg.c_str(), static_cast<char*>(nullptr));
+            std::vector<std::string> parts;
+            std::istringstream iss(editor);
+            std::string tok;
+            while (iss >> tok) parts.push_back(std::move(tok));
+            if (!parts.empty()) {
+                std::vector<char*> argv_exec;
+                for (auto& p : parts) argv_exec.push_back(p.data());
+                argv_exec.push_back(const_cast<char*>("--"));
+                argv_exec.push_back(cfg.data());
+                argv_exec.push_back(nullptr);
+                ::execvp(argv_exec[0], argv_exec.data());
+            }
         }
         // Если $VISUAL/$EDITOR не задан или не запустился — открываем через системный xdg-open
         // (стандартный xdg-open из xdg-utils не поддерживает разделитель "--").
@@ -79,6 +92,15 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Проверяем, что сервер на другом конце сокета запущен от нашего же UID.
+    ucred cred{};
+    socklen_t cred_len = sizeof(cred);
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 || cred.uid != ::getuid()) {
+        std::cerr << "Refusing connection to socket owned by another user\n";
+        ::close(fd);
+        return 1;
+    }
+
     cmd.push_back('\n');
     if (::send(fd, cmd.data(), cmd.size(), MSG_NOSIGNAL) < 0) {
         ::close(fd);
@@ -87,10 +109,15 @@ int main(int argc, char** argv) {
 
     char buf[512];
     ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+    ::close(fd);
     if (n > 0) {
         buf[n] = '\0';
-        std::cout << buf;
+        std::string reply(buf);
+        if (reply.rfind("err:", 0) == 0) {
+            std::cerr << reply;
+            return 1;
+        }
+        std::cout << reply;
     }
-    ::close(fd);
     return 0;
 }

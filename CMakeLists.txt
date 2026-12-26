@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(nirimap VERSION 1.2.0 LANGUAGES C CXX)
+project(nirimap VERSION 1.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,25 +59,31 @@ generate_wayland_protocol("${WLR_PROTOCOLS_DIR}/unstable/wlr-layer-shell-unstabl
 # Крошечный CLI-клиент без GUI-зависимостей (для Mod+Tab и скриптов)
 add_executable(nirimapctl src/ctl_main.cpp)
 target_include_directories(nirimapctl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_options(nirimapctl PRIVATE -O2)
+target_compile_options(nirimapctl PRIVATE $<$<CONFIG:Release>:-O2>)
 
 # Основной демон nirimap
 add_executable(nirimap
     src/main.cpp
-    src/config.cpp
-    src/app_info.cpp
-    src/process_control.cpp
-    src/window_card.cpp
-    src/workspace_row.cpp
-    src/niri_ipc.cpp
-    src/ctl_server.cpp
-    src/layout.cpp
-    src/input.cpp
-    src/radial_menu.cpp
-    src/list_menu.cpp
-    src/icon_cache.cpp
-    src/renderer.cpp
-    src/wayland_app.cpp
+    src/core/config.cpp
+    src/model/app_info.cpp
+    src/model/desktop_entries.cpp
+    src/core/process_control.cpp
+    src/model/window_card.cpp
+    src/model/workspace_row.cpp
+    src/ipc/niri_ipc.cpp
+    src/core/state_store.cpp
+    src/ipc/ctl_server.cpp
+    src/model/layout.cpp
+    src/input/input.cpp
+    src/input/input_anim.cpp
+    src/input/input_bindings.cpp
+    src/menu/radial_menu.cpp
+    src/menu/list_menu.cpp
+    src/ui/icon_cache.cpp
+    src/ui/renderer.cpp
+    src/ui/renderer_menus.cpp
+    src/ui/shm_buffer.cpp
+    src/ui/wayland_app.cpp
     ${GENERATED_PROTO_SOURCES}
     ${GENERATED_PROTO_HEADERS}
 )
