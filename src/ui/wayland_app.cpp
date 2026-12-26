@@ -31,11 +31,11 @@ uint32_t keyboardInteractivityFor(KeyboardMode mode) {
 
 WaylandApp::WaylandApp(
     Config& cfg,
-    NiriIpc& niri,
+    WindowStore& store,
     MapLayout& layout,
     InputController& input,
     Renderer& renderer)
-    : cfg_(cfg), niri_(niri), layout_(layout), input_(input), renderer_(renderer) {}
+    : cfg_(cfg), store_(store), layout_(layout), input_(input), renderer_(renderer) {}
 
 WaylandApp::~WaylandApp() {
     shutdown();
@@ -370,18 +370,18 @@ void WaylandApp::show(bool pinned) {
     open_progress_ = 0.0;
     overlay_animating_ = true;
     last_input_scrim_y_ = -1;
-    niri_.store().refreshFrozenStates();
+    store_.refreshFrozenStates();
     // Сбрасываем старые смещения перед первым rebuild(), чтобы не тащить скролл с прошлого открытия.
     std::unordered_map<uint64_t, int> empty_col_scroll;
     layout_.rebuild(
-        niri_.store().workspaces(), niri_.store().windowsMut(), cfg_, width_, height_, 0.0,
+        store_.workspaces(), store_.windowsMut(), cfg_, width_, height_, 0.0,
         view_left_cache_, empty_col_scroll);
     // Сразу пересчитываем активную строку и ставим скролл на неё
-    input_.reset(layout_, niri_.store().activeWindowId(), layout_.maxScrollRow(cfg_));
+    input_.reset(layout_, store_.activeWindowId(), layout_.maxScrollRow(cfg_));
     prev_spacer_x_.clear();
     // Чистим кэш позиций камер от уже закрытых рабочих столов.
     for (auto it = view_left_cache_.begin(); it != view_left_cache_.end(); ) {
-        if (!niri_.store().findWorkspaceById(it->first)) it = view_left_cache_.erase(it);
+        if (!store_.findWorkspaceById(it->first)) it = view_left_cache_.erase(it);
         else ++it;
     }
     has_anim_time_ = false;
@@ -463,7 +463,7 @@ void WaylandApp::redrawIfNeeded() {
     if (!visible_ || !dirty_ || !overlay_configured_ || !overlay_surface_) return;
     // Актуализируем геометрию до acquireOverlayBuffer(), чтобы hit-test оставался валидным даже если оба SHM-буфера заняты.
     layout_.rebuild(
-        niri_.store().workspaces(), niri_.store().windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
+        store_.workspaces(), store_.windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
         view_left_cache_, input_.colScrollMap(), &input_.rowSlidePx());
 
     ShmBuffer* buf = acquireOverlayBuffer(width_, height_);
@@ -497,7 +497,7 @@ void WaylandApp::redrawIfNeeded() {
     }
     if (seeded_slide) {
         layout_.rebuild(
-            niri_.store().workspaces(), niri_.store().windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
+            store_.workspaces(), store_.windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
             view_left_cache_, input_.colScrollMap(), &input_.rowSlidePx());
     }
 
@@ -518,7 +518,7 @@ void WaylandApp::redrawIfNeeded() {
         &input_.radialMenu(),
         &input_.listMenu(),
     };
-    renderer_.render(cr, layout_, niri_.store().windows(), view, cfg_);
+    renderer_.render(cr, layout_, store_.windows(), view, cfg_);
     cairo_destroy(cr);
 
     buf->busy = true;
@@ -528,7 +528,7 @@ void WaylandApp::redrawIfNeeded() {
     } else {
         wl_surface_damage(overlay_surface_, 0, 0, width_, height_);
     }
-    if ((input_.isAnimating() || overlay_animating_ || input_.hasPendingClosingFade(niri_)) && !frame_cb_) {
+    if ((input_.isAnimating() || overlay_animating_ || input_.hasPendingClosingFade()) && !frame_cb_) {
         static const wl_callback_listener frame_listener = {
             onFrameDone,
         };
@@ -542,7 +542,7 @@ void WaylandApp::redrawIfNeeded() {
 
 // Делает один тик анимаций (вызывается из wl_surface_frame только пока есть активные анимации).
 void WaylandApp::stepAnimations() {
-    if (!visible_ || (!input_.isAnimating() && !overlay_animating_ && !input_.hasPendingClosingFade(niri_))) {
+    if (!visible_ || (!input_.isAnimating() && !overlay_animating_ && !input_.hasPendingClosingFade())) {
         has_anim_time_ = false;
         return;
     }
@@ -571,7 +571,7 @@ void WaylandApp::stepAnimations() {
         }
     }
 
-    if (input_.stepAnimations(dt, niri_, layout_)) {
+    if (input_.stepAnimations(dt, layout_)) {
         dirty_ = true;
     }
     if (!input_.isAnimating() && !overlay_animating_) {
@@ -730,7 +730,7 @@ void WaylandApp::onPointerEnter(void* data, wl_pointer*, uint32_t, wl_surface* s
         return;
     }
     if (surf == self->overlay_surface_ && !self->closing_) {
-        auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->niri_, self->cfg_);
+        auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->cfg_);
         self->handleInputResult(res);
     }
 }
@@ -750,7 +750,7 @@ void WaylandApp::onPointerLeave(void* data, wl_pointer*, uint32_t, wl_surface* s
 void WaylandApp::onPointerMotion(void* data, wl_pointer*, uint32_t, wl_fixed_t sx, wl_fixed_t sy) {
     auto* self = static_cast<WaylandApp*>(data);
     if (self->overlay_surface_ && self->pointer_focus_ == self->overlay_surface_ && !self->closing_) {
-        auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->niri_, self->cfg_);
+        auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->cfg_);
         self->handleInputResult(res);
     }
 }
@@ -774,7 +774,7 @@ void WaylandApp::onPointerButton(void* data, wl_pointer*, uint32_t, uint32_t, ui
         }
         bool close_on_empty = !(self->pinned_ || self->cfg_.general.pass_through_top);
         auto res = self->input_.onPointerButton(
-            button, pressed, self->mods_, self->layout_, self->niri_, self->cfg_, close_on_empty);
+            button, pressed, self->mods_, self->layout_, self->cfg_, close_on_empty);
         self->handleInputResult(res);
     }
 }
@@ -846,7 +846,7 @@ void WaylandApp::onKeyboardLeave(void* data, wl_keyboard*, uint32_t, wl_surface*
 // Единая точка обновления флагов модификаторов через адаптер InputBindings.
 void WaylandApp::updateMods() {
     mods_ = bindings_.resolve();
-    auto res = input_.onModifiersChanged(mods_, layout_, niri_);
+    auto res = input_.onModifiersChanged(mods_, layout_);
     handleInputResult(res);
 }
 
@@ -867,7 +867,7 @@ void WaylandApp::onKeyboardKey(void* data, wl_keyboard*, uint32_t, uint32_t, uin
 
     if (!self->xkb_state_) return;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(self->xkb_state_, key + 8);
-    auto res = self->input_.onKey(sym, pressed, self->layout_, self->niri_, self->cfg_);
+    auto res = self->input_.onKey(sym, pressed, self->layout_, self->cfg_);
     self->handleInputResult(res);
 }
 

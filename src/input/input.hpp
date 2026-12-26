@@ -24,20 +24,20 @@ struct InputResult {
 
 class InputController {
 public:
+    explicit InputController(NiriIpc& niri) : niri_(niri) {}
     void reset(const MapLayout& layout, uint64_t active_win_id, double max_scroll_row = -1.0);
 
-    InputResult onPointerMotion(double x, double y, MapLayout& layout, NiriIpc& niri, const Config& cfg);
+    InputResult onPointerMotion(double x, double y, MapLayout& layout, const Config& cfg);
     InputResult onPointerButton(
         uint32_t button,
         bool pressed,
         const Modifiers& mods,
         MapLayout& layout,
-        NiriIpc& niri,
         const Config& cfg,
         bool close_on_empty_click = true);
-    InputResult onModifiersChanged(const Modifiers& mods, MapLayout& layout, NiriIpc& niri);
+    InputResult onModifiersChanged(const Modifiers& mods, MapLayout& layout);
     InputResult onScroll(double dx, double dy, bool shift_held, MapLayout& layout, const Config& cfg);
-    InputResult onKey(uint32_t keysym, bool pressed, MapLayout& layout, NiriIpc& niri, const Config& cfg);
+    InputResult onKey(uint32_t keysym, bool pressed, MapLayout& layout, const Config& cfg);
 
     // Единая функция выбора целевых окон для ЛКМ, СКМ и ПКМ по активным модификаторам.
     std::vector<uint64_t> resolveTargetWindows(
@@ -47,10 +47,10 @@ public:
 
     // Делает один шаг плавных анимаций (скролл, hover, доводка drag-and-drop).
     // Возвращает true, если кадр нужно перерисовать.
-    bool stepAnimations(double dt, NiriIpc& niri, const MapLayout& layout);
+    bool stepAnimations(double dt, const MapLayout& layout);
     bool isAnimating() const { return animating_; }
     // Проверяет, есть ли среди закрываемых карточек окна, уже удалённые из Niri (нужно будить анимацию исчезновения).
-    bool hasPendingClosingFade(const NiriIpc& niri) const;
+    bool hasPendingClosingFade() const;
 
     double cursorX() const { return cursor_x_; }
     double cursorY() const { return cursor_y_; }
@@ -83,6 +83,7 @@ private:
     InputResult handleRightButton(bool pressed, int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri, const Config& cfg);
     InputResult handleLeftButton(bool pressed, int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri, const Config& cfg, bool close_on_empty_click);
 
+    NiriIpc& niri_;
     double cursor_x_ = 0.0;
     double cursor_y_ = 0.0;
     uint64_t hovered_card_id_ = 0;

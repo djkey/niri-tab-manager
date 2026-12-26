@@ -28,7 +28,8 @@ void InputController::startClosingAnim(const std::vector<uint64_t>& ids, const N
 }
 
 // Проверяет, есть ли среди закрываемых карточек окно, уже пропавшее из Niri.
-bool InputController::hasPendingClosingFade(const NiriIpc& niri) const {
+bool InputController::hasPendingClosingFade() const {
+    const NiriIpc& niri = niri_;
     for (const auto& [id, anim] : closing_cards_) {
         if (anim.gone_from_niri || niri.store().findWindowById(id) == nullptr) return true;
     }
@@ -36,7 +37,8 @@ bool InputController::hasPendingClosingFade(const NiriIpc& niri) const {
 }
 
 // Продвигает анимации: скролл и hover (ease-out), раскрытие radial/list меню, доводку drag и наклон/fade закрываемых карточек.
-bool InputController::stepAnimations(double dt, NiriIpc& niri, const MapLayout& layout) {
+bool InputController::stepAnimations(double dt, const MapLayout& layout) {
+    NiriIpc& niri = niri_;
     if (dt <= 0.0) return animating_;
     if (dt > 0.05) dt = 0.05; // защита от скачков после паузы
 

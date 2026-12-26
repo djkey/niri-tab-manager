@@ -84,7 +84,8 @@ std::vector<uint64_t> InputController::resolveTargetWindows(
 }
 
 // Обновляет активные модификаторы. При отпускании multi_select без активного drag и открытого меню сбрасывает мультивыбор.
-InputResult InputController::onModifiersChanged(const Modifiers& mods, MapLayout& layout, NiriIpc& niri) {
+InputResult InputController::onModifiersChanged(const Modifiers& mods, MapLayout& layout) {
+    NiriIpc& niri = niri_;
     InputResult res;
     bool multi_released = mods_.multi_select && !mods.multi_select;
     bool changed = (mods_.app_select != mods.app_select) || (mods_.row_select != mods.row_select) || (mods_.multi_select != mods.multi_select);
@@ -102,7 +103,8 @@ InputResult InputController::onModifiersChanged(const Modifiers& mods, MapLayout
 }
 
 // Обрабатывает движение курсора: обновление radial/list меню, drag-and-drop или hover.
-InputResult InputController::onPointerMotion(double x, double y, MapLayout& layout, NiriIpc& niri, const Config& cfg) {
+InputResult InputController::onPointerMotion(double x, double y, MapLayout& layout, const Config& cfg) {
+    NiriIpc& niri = niri_;
     InputResult res;
     cursor_x_ = x;
     cursor_y_ = y;
@@ -241,8 +243,15 @@ void InputController::applyMenuResult(
                 if (w->pid > 0) pids.push_back(w->pid);
             }
         }
-        process_control::setFrozen(pids, !any_frozen);
-        niri.store().refreshFrozenStates();
+        const bool next_frozen = !any_frozen;
+        process_control::setFrozen(pids, next_frozen);
+        // Обновляем локальный статус оптимистично (доставка сигнала в Linux асинхронна,
+        // немедленное чтение /proc/<pid>/stat могло бы вернуть старое состояние).
+        for (auto& w : niri.store().windowsMut()) {
+            if (w.pid > 0 && std::find(pids.begin(), pids.end(), w.pid) != pids.end()) {
+                w.is_frozen = next_frozen;
+            }
+        }
         return;
     }
 
@@ -519,6 +528,8 @@ InputResult InputController::handleLeftButton(
             }
             drag_ = {};
             drop_target_ = {};
+            between_rows_ws_idx_ = 0;
+            between_rows_elapsed_ = 0.0;
             if (!mods.multi_select && !multi_selected_.empty()) {
                 multi_selected_.clear();
                 syncSelectionFlags(layout, niri);
@@ -599,13 +610,25 @@ InputResult InputController::handleLeftButton(
                     niri.refreshSnapshot();
                     // Сбрасываем старые строки раскладки перед обновлением цели следующего переноса.
                     layout.rows.clear();
+                    int next_col = col_idx + static_cast<int>(i);
                     if (const WindowCard* first_moved = niri.store().findWindowById(ids[0])) {
                         if (const WorkspaceInfo* real_ws = niri.store().findWorkspaceById(first_moved->workspace_id)) {
                             target_ws_idx = real_ws->idx;
                         }
+                        if (first_moved->col > 0) {
+                            next_col = first_moved->col + static_cast<int>(i);
+                        }
+                        // Если переносимое окно сейчас стоит левее целевой позиции на том же столе,
+                        // его извлечение сдвинет индексы правых колонок влево на 1.
+                        if (const WindowCard* cur_i = niri.store().findWindowById(ids[i])) {
+                            if (cur_i->workspace_id == first_moved->workspace_id &&
+                                !cur_i->is_floating && cur_i->col > 0 && cur_i->col < next_col) {
+                                --next_col;
+                            }
+                        }
                     }
                     niri.moveWindowToWorkspaceAndColumn(
-                        ids[i], target_ws_idx, col_idx + static_cast<int>(i),
+                        ids[i], target_ws_idx, next_col,
                         initial_active_win_id_, layout.monitor_w, cfg.layout);
                 }
             }
@@ -671,9 +694,9 @@ InputResult InputController::onPointerButton(
     bool pressed,
     const Modifiers& mods,
     MapLayout& layout,
-    NiriIpc& niri,
     const Config& cfg,
     bool close_on_empty_click) {
+    NiriIpc& niri = niri_;
     mods_ = mods;
     int ix = static_cast<int>(cursor_x_);
     int iy = static_cast<int>(cursor_y_);
@@ -731,7 +754,8 @@ InputResult InputController::onScroll(double dx, double dy, bool shift_held, Map
 
 // Обрабатывает клавиши: Esc закрывает открытое меню (radial или list) или карту, Enter закрывает карту,
 // вверх/вниз скроллят столы, влево/вправо/Tab меняют фокус.
-InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& layout, NiriIpc& niri, const Config& cfg) {
+InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& layout, const Config& cfg) {
+    NiriIpc& niri = niri_;
     InputResult res;
     if (!pressed) return res;
 
@@ -744,6 +768,8 @@ InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& lay
         }
         drag_ = {};
         drop_target_ = {};
+        between_rows_ws_idx_ = 0;
+        between_rows_elapsed_ = 0.0;
         multi_selected_.clear();
         syncSelectionFlags(layout, niri);
         res.request_close = true;
@@ -792,6 +818,7 @@ InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& lay
                         col_scroll_map_.erase(next_card->workspace_id);
                     }
                     niri.focusWindow(next_id);
+                    initial_active_win_id_ = next_id;
                     res.dirty = true;
                     return res;
                 }

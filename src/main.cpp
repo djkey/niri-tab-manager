@@ -70,9 +70,9 @@ int main(int argc, char** argv) {
     tabmgr::IconCache icons;
     icons.setIconPack(cfg.general.icon_pack);
     tabmgr::MapLayout layout;
-    tabmgr::InputController input;
+    tabmgr::InputController input(niri);
     tabmgr::Renderer renderer(icons);
-    tabmgr::WaylandApp wayland(cfg, niri, layout, input, renderer);
+    tabmgr::WaylandApp wayland(cfg, store, layout, input, renderer);
 
     if (!wayland.init()) {
         std::cerr << "[main] Failed to initialize Wayland\n";

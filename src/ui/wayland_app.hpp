@@ -3,7 +3,7 @@
 #include "core/config.hpp"
 #include "input/input.hpp"
 #include "model/layout.hpp"
-#include "ipc/niri_ipc.hpp"
+#include "model/window_store.hpp"
 #include "ui/renderer.hpp"
 #include "ui/shm_buffer.hpp"
 
@@ -21,7 +21,7 @@ namespace tabmgr {
 
 class WaylandApp {
 public:
-    WaylandApp(Config& cfg, NiriIpc& niri, MapLayout& layout, InputController& input, Renderer& renderer);
+    WaylandApp(Config& cfg, WindowStore& store, MapLayout& layout, InputController& input, Renderer& renderer);
     ~WaylandApp();
 
     WaylandApp(const WaylandApp&) = delete;
@@ -97,7 +97,7 @@ private:
     static void onFrameDone(void* data, wl_callback* cb, uint32_t time);
 
     Config& cfg_;
-    NiriIpc& niri_;
+    WindowStore& store_;
     MapLayout& layout_;
     InputController& input_;
     Renderer& renderer_;

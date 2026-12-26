@@ -186,6 +186,7 @@ int MapLayout::rowIndexForActive() const {
 
 // Возвращает id карточки окна под координатами (px, py) среди видимых строк или 0, если мимо.
 uint64_t MapLayout::hitTestCard(int px, int py) const {
+    if (py < scroll_area_y || py > scroll_area_y + scroll_area_h) return 0;
     for (const auto& row : rows) {
         if (row.is_new_ws_row || row.opacity <= 0.01) continue;
         if (py < row.y || py > row.y + row.height) continue;
@@ -207,6 +208,7 @@ uint64_t MapLayout::hitTestCard(int px, int py) const {
 
 // Проверяет, попал ли клик в слот создания нового стола "+ New".
 const WorkspaceRow* MapLayout::hitTestNewWsRow(int px, int py) const {
+    if (py < scroll_area_y || py > scroll_area_y + scroll_area_h) return nullptr;
     for (const auto& row : rows) {
         if (!row.is_new_ws_row || row.opacity <= 0.01) continue;
         if (px >= row.spacer_x && px <= row.spacer_x + viewport_w &&
@@ -219,7 +221,7 @@ const WorkspaceRow* MapLayout::hitTestNewWsRow(int px, int py) const {
 
 // Возвращает строку рабочего стола, в чью правую зону плавающих окон попали координаты (px, py).
 const WorkspaceRow* MapLayout::hitTestFloatZone(int px, int py) const {
-    if (px < float_divider_x) return nullptr;
+    if (px < float_divider_x || py < scroll_area_y || py > scroll_area_y + scroll_area_h) return nullptr;
     for (const auto& row : rows) {
         if (row.is_new_ws_row || row.opacity <= 0.01) continue;
         if (py >= row.y && py <= row.y + row.height) {
