@@ -6,7 +6,7 @@
 #include <optional>
 #include <string>
 #include <vector>
-#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 namespace tabmgr {
 
@@ -42,6 +42,7 @@ public:
     bool is_focused = false;
     bool is_floating = false;
     bool is_fullscreen = false; // Локальный трекинг (Niri 26.04 IPC пока не отдаёт is_fullscreen)
+    bool is_frozen = false;     // Кэшированный статус SIGSTOP (обновляется вне цикла рендера)
 
     // Позиция в scrolling layout Niri (0 = отсутствует, например floating)
     int col = 0;
@@ -71,8 +72,8 @@ public:
     bool is_selected = false;
     bool is_dragging = false;
 
-    // Возвращает актуальный статус заморозки процесса из /proc/<pid>/stat (SIGSTOP).
-    bool effectiveFrozen() const;
+    // Возвращает кэшированный статус заморозки процесса (SIGSTOP).
+    bool effectiveFrozen() const { return is_frozen; }
     // Возвращает эффективный акцентный цвет (локальный у окна, иначе глобальный у AppInfo).
     std::optional<Color> effectiveCustomColor() const;
 
@@ -90,7 +91,7 @@ public:
 
     // Возвращает короткое имя приложения для верхней строки карточки (например, "VS Code").
     std::string displayAppName() const;
-    // Режет заголовок по разделителям и возвращает до max_lines строк (без дубля имени приложения в конце).
+    // Режет заголовок по разделителям и возвращает до max_lines строк (последний сегмент отбрасывается).
     std::vector<std::string> splitTitleLines(size_t max_lines = 3) const;
     // Возвращает список возможных имён иконки в порядке приоритета для поиска на диске.
     std::vector<std::string> iconCandidates() const;

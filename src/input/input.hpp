@@ -4,7 +4,6 @@
 #include "input/input_bindings.hpp"
 #include "model/layout.hpp"
 #include "menu/list_menu.hpp"
-#include "ipc/niri_ipc.hpp"
 #include "menu/radial_menu.hpp"
 
 #include <cstdint>
@@ -14,6 +13,8 @@
 #include <vector>
 
 namespace tabmgr {
+
+class NiriIpc;
 
 struct DragState {
     bool active_press = false;
@@ -60,7 +61,7 @@ struct InputResult {
 
 class InputController {
 public:
-    void reset(const MapLayout& layout, uint64_t active_win_id);
+    void reset(const MapLayout& layout, uint64_t active_win_id, double max_scroll_row = -1.0);
 
     InputResult onPointerMotion(double x, double y, MapLayout& layout, NiriIpc& niri, const Config& cfg);
     InputResult onPointerButton(

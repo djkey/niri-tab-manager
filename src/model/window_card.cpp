@@ -1,11 +1,11 @@
 #include "model/window_card.hpp"
 #include "model/app_info.hpp"
-#include "core/process_control.hpp"
 #include "core/string_util.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <nlohmann/json.hpp>
 
 namespace tabmgr {
 
@@ -64,8 +64,10 @@ void WindowCard::updateLayoutFromJson(const nlohmann::json& layout) {
     if (layout.contains("pos_in_scrolling_layout") && layout["pos_in_scrolling_layout"].is_array()) {
         const auto& pos = layout["pos_in_scrolling_layout"];
         if (pos.size() >= 2 && pos[0].is_number_integer() && pos[1].is_number_integer()) {
-            col = pos[0].get<int>();
-            row = pos[1].get<int>();
+            int64_t c = pos[0].get<int64_t>();
+            int64_t r = pos[1].get<int64_t>();
+            if (c >= 0 && c <= std::numeric_limits<int>::max()) col = static_cast<int>(c);
+            if (r >= 0 && r <= std::numeric_limits<int>::max()) row = static_cast<int>(r);
         }
     }
     if (layout.contains("tile_size") && layout["tile_size"].is_array()) {
@@ -103,7 +105,12 @@ void WindowCard::updateFromJson(const nlohmann::json& j) {
     if (j.contains("id") && j["id"].is_number_unsigned()) id = j["id"].get<uint64_t>();
     title = (j.contains("title") && j["title"].is_string()) ? j["title"].get<std::string>() : "";
     app_id = (j.contains("app_id") && j["app_id"].is_string()) ? j["app_id"].get<std::string>() : "";
-    pid = (j.contains("pid") && j["pid"].is_number_integer()) ? j["pid"].get<int32_t>() : 0;
+    if (j.contains("pid") && j["pid"].is_number_integer()) {
+        int64_t p = j["pid"].get<int64_t>();
+        pid = (p >= 0 && p <= std::numeric_limits<int32_t>::max()) ? static_cast<int32_t>(p) : 0;
+    } else {
+        pid = 0;
+    }
     workspace_id = (j.contains("workspace_id") && j["workspace_id"].is_number_unsigned())
         ? j["workspace_id"].get<uint64_t>() : 0;
     is_focused = j.value("is_focused", false);
@@ -124,11 +131,6 @@ void WindowCard::updateFromJson(const nlohmann::json& j) {
 int WindowCard::computeCardWidth(int monitor_width, double scale_k, int min_width) const {
     int raw_w = tile_w > 0 ? tile_w : (window_w > 0 ? window_w : monitor_width / 2);
     return std::max(static_cast<int>(std::lround(raw_w * scale_k)), min_width);
-}
-
-// Возвращает реальное состояние заморозки процесса в системе (/proc/<pid>/stat).
-bool WindowCard::effectiveFrozen() const {
-    return process_control::isFrozen(pid);
 }
 
 // Возвращает пользовательский цвет окна (приоритет) или общий цвет программы из AppInfo.

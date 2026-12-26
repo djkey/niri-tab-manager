@@ -60,7 +60,7 @@ void parseBool(const std::string& val, bool& out) {
     else if (l == "false" || l == "0" || l == "no" || l == "off") out = false;
 }
 
-// Безопасно парсит цвет "#RRGGBB" или "#RRGGBBAA"; при ошибке оставляет исходное значение.
+// Безопасно парсит HEX-цвет ("#RRGGBB"/"#RRGGBBAA", можно без #); при ошибке оставляет исходное значение.
 void parseColor(const std::string& val, Color& out) {
     if (!strutil::isValidHexColor(val)) return;
     out = Color::hex(val);
@@ -219,7 +219,7 @@ void applyTrigger(TriggerConfig& tr, const std::string& key, const std::string& 
 
 } // namespace
 
-// Парсит цвет из строки "#RRGGBB" или "#RRGGBBAA" (с опциональным переопределением alpha).
+// Парсит цвет из строки "#RRGGBB"/"#RRGGBBAA" (можно без #), с опциональным переопределением alpha.
 Color Color::hex(const std::string& str, double alpha_override) {
     Color c;
     std::string s = str;

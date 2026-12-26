@@ -9,7 +9,7 @@ namespace tabmgr {
 namespace {
 
 struct CardBound {
-    WindowCard* win = nullptr;
+    const WindowCard* win = nullptr;
     int x_start = 0;
     int x_end = 0;
     int width = 0;
@@ -29,8 +29,9 @@ std::vector<WindowCard*> sortTiled(const std::vector<WindowCard*>& wins) {
 }
 
 // Вычисляет координаты начала/конца (x_start..x_end) и ширину каждой карточки в полной ленте стола.
+template <typename CardPtr>
 std::vector<CardBound> computeBounds(
-    const std::vector<WindowCard*>& tiled,
+    const std::vector<CardPtr>& tiled,
     int monitor_width,
     const LayoutConfig& cfg,
     int& total_width) {
@@ -112,10 +113,12 @@ WorkspaceRow buildWorkspaceRow(
     all_tiled_cards.reserve(tiled.size());
     for (size_t i = 0; i < tiled.size(); ++i) {
         all_tiled_cards.push_back({
-            tiled[i],
+            tiled[i]->id,
             tiled[i]->computeCardWidth(monitor_width, cfg.scale_k, cfg.min_card_width),
             static_cast<int>(i + 1),
             false,
+            tiled[i]->col,
+            {},
         });
     }
 
@@ -123,10 +126,12 @@ WorkspaceRow buildWorkspaceRow(
     for (WindowCard* w : ws_windows) {
         if (w->col <= 0) {
             floating_cards.push_back({
-                w,
+                w->id,
                 w->computeCardWidth(monitor_width, cfg.scale_k, cfg.min_card_width),
                 static_cast<int>(all_tiled_cards.size() + floating_cards.size() + 1),
                 false,
+                w->col,
+                {},
             });
         }
     }
@@ -257,10 +262,10 @@ std::vector<uint64_t> computeViewportRestoreSequence(
     int monitor_width,
     const LayoutConfig& cfg) {
     int viewport_w = static_cast<int>(std::lround(monitor_width * cfg.scale_k));
-    std::vector<WindowCard*> tiled;
+    std::vector<const WindowCard*> tiled;
     for (const auto& w : all_windows) {
         if (w.workspace_id == ws_id && w.col > 0) {
-            tiled.push_back(const_cast<WindowCard*>(&w));
+            tiled.push_back(&w);
         }
     }
     std::sort(tiled.begin(), tiled.end(), [](const WindowCard* a, const WindowCard* b) {

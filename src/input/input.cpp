@@ -1,4 +1,5 @@
 #include "input/input.hpp"
+#include "ipc/niri_ipc.hpp"
 #include "core/process_control.hpp"
 
 #include <algorithm>
@@ -9,7 +10,7 @@
 namespace tabmgr {
 
 // Сбрасывает состояние перетаскивания, меню, выделения, hover и скролла при новом открытии карты.
-void InputController::reset(const MapLayout& layout, uint64_t active_win_id) {
+void InputController::reset(const MapLayout& layout, uint64_t active_win_id, double max_scroll_row) {
     drag_ = {};
     drop_target_ = {};
     radial_menu_.cancel();
@@ -24,8 +25,10 @@ void InputController::reset(const MapLayout& layout, uint64_t active_win_id) {
     drop_anim_ = {};
     closing_cards_.clear();
     animating_ = false;
-    vscroll_row_ = static_cast<double>(layout.rowIndexForActive());
-    vscroll_target_ = vscroll_row_;
+    double initial = static_cast<double>(layout.rowIndexForActive());
+    if (max_scroll_row >= 0.0) initial = std::max(0.0, std::min(max_scroll_row, initial));
+    vscroll_row_ = initial;
+    vscroll_target_ = initial;
 }
 
 // Синхронизирует флаг is_selected на всех карточках:
@@ -138,15 +141,12 @@ InputResult InputController::onPointerMotion(double x, double y, MapLayout& layo
         return res;
     }
 
-    WindowCard* hit = layout.hitTestCard(ix, iy);
-    uint64_t new_hover_id = hit ? hit->id : 0;
+    uint64_t new_hover_id = layout.hitTestCard(ix, iy);
     bool new_ws_hover = (layout.hitTestNewWsRow(ix, iy) != nullptr);
 
     if (new_hover_id != hovered_card_id_ || new_ws_hover != new_ws_hovered_) {
-        for (const auto& row : layout.rows) {
-            for (const auto& rc : row.cards) {
-                if (rc.card) rc.card->is_hovered = (rc.card->id == new_hover_id);
-            }
+        for (auto& w : niri.windowsMut()) {
+            w.is_hovered = (w.id == new_hover_id);
         }
         hovered_card_id_ = new_hover_id;
         new_ws_hovered_ = new_ws_hover;
@@ -179,9 +179,9 @@ int InputController::computeTargetColIndex(
 
     int insert_slot = (is_same_ws && dt.slot > drag_.orig_slot_idx) ? (dt.slot - 1) : dt.slot;
 
-    std::vector<const WindowCard*> others;
+    std::vector<const RowCard*> others;
     for (const auto& rc : target_row->cards) {
-        if (rc.card && rc.card->id != moved_id && rc.card->col > 0) others.push_back(rc.card);
+        if (rc.card_id != 0 && rc.card_id != moved_id && rc.col > 0) others.push_back(&rc);
     }
     if (others.empty()) return 1;
     if (insert_slot <= 0) {
@@ -217,6 +217,7 @@ void InputController::applyMenuResult(
             }
         }
         process_control::setFrozen(pids, !any_frozen);
+        niri.refreshFrozenStates();
         return;
     }
 
@@ -299,7 +300,9 @@ InputResult InputController::handleMiddleClick(int ix, int iy, const Modifiers& 
         list_menu_.cancel();
         res.dirty = true;
     }
-    if (WindowCard* card = layout.hitTestCard(ix, iy)) {
+    if (uint64_t hit_id = layout.hitTestCard(ix, iy)) {
+        const WindowCard* card = niri.findWindowById(hit_id);
+        if (!card) return res;
         auto targets = resolveTargetWindows(card, mods, niri);
         startClosingAnim(targets, niri);
         for (uint64_t id : targets) niri.closeWindow(id);
@@ -317,7 +320,9 @@ InputResult InputController::handleRightButton(
     bool pressed, int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri, const Config& cfg) {
     InputResult res;
     if (pressed) {
-        if (WindowCard* card = layout.hitTestCard(ix, iy)) {
+        if (uint64_t hit_id = layout.hitTestCard(ix, iy)) {
+            const WindowCard* card = niri.findWindowById(hit_id);
+            if (!card) return res;
             drag_ = {};
             drop_target_ = {};
             auto targets = resolveTargetWindows(card, mods, niri);
@@ -402,7 +407,9 @@ InputResult InputController::handleLeftButton(
             list_menu_.cancel();
             res.dirty = true;
         }
-        if (WindowCard* card = layout.hitTestCard(ix, iy)) {
+        if (uint64_t hit_id = layout.hitTestCard(ix, iy)) {
+            const WindowCard* card = niri.findWindowById(hit_id);
+            if (!card) return res;
             drag_.active_press = true;
             drag_.is_dragging = false;
             drag_.source_card_id = card->id;
@@ -458,7 +465,7 @@ InputResult InputController::handleLeftButton(
                 for (size_t i = 1; i < ids.size(); ++i) {
                     // После каждого переноса старый стол мог опустеть и схлопнуться — перечитываем снимок и idx.
                     niri.refreshSnapshot();
-                    // refreshSnapshot() пересоздаёт вектор окон, поэтому сырые WindowCard* в layout.rows устаревают.
+                    // Сбрасываем старые строки раскладки перед обновлением цели следующего переноса.
                     layout.rows.clear();
                     if (const WindowCard* first_moved = niri.findWindowById(ids[0])) {
                         if (const WorkspaceInfo* real_ws = niri.findWorkspaceById(first_moved->workspace_id)) {
@@ -636,16 +643,18 @@ InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& lay
         for (const auto& row : layout.rows) {
             if (row.is_new_ws_row || row.cards.empty()) continue;
             for (size_t i = 0; i < row.cards.size(); ++i) {
-                if (row.cards[i].card && row.cards[i].card->id == active_id) {
+                if (row.cards[i].card_id == active_id) {
                     size_t next_i = i;
                     if (keysym == XKB_KEY_Left) {
                         next_i = (i == 0) ? (row.cards.size() - 1) : (i - 1);
                     } else {
                         next_i = (i + 1) % row.cards.size();
                     }
-                    if (row.cards[next_i].card) {
-                        col_scroll_map_.erase(row.cards[next_i].card->workspace_id);
-                        niri.focusWindow(row.cards[next_i].card->id);
+                    if (row.cards[next_i].card_id != 0) {
+                        if (const WindowCard* next_card = niri.findWindowById(row.cards[next_i].card_id)) {
+                            col_scroll_map_.erase(next_card->workspace_id);
+                        }
+                        niri.focusWindow(row.cards[next_i].card_id);
                         res.dirty = true;
                     }
                     return res;

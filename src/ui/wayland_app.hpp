@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstdint>
 #include <unordered_map>
-#include <unordered_set>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -111,6 +110,10 @@ private:
     wl_pointer* pointer_ = nullptr;
     wl_keyboard* keyboard_ = nullptr;
     zwlr_layer_shell_v1* layer_shell_ = nullptr;
+    uint32_t compositor_name_ = 0;
+    uint32_t shm_name_ = 0;
+    uint32_t seat_name_ = 0;
+    uint32_t layer_shell_name_ = 0;
 
     wl_surface* overlay_surface_ = nullptr;
     zwlr_layer_surface_v1* overlay_layer_ = nullptr;

@@ -1,4 +1,5 @@
 #include "ipc/ctl_server.hpp"
+#include "core/string_util.hpp"
 #include "core/paths.hpp"
 
 #include <cerrno>
@@ -127,10 +128,7 @@ void CtlServer::acceptAndHandle(const CommandHandler& handler) {
         }
         if (n > 0) {
             buf[n] = '\0';
-            std::string cmd(buf);
-            while (!cmd.empty() && (cmd.back() == '\n' || cmd.back() == '\r' || cmd.back() == ' ')) {
-                cmd.pop_back();
-            }
+            std::string cmd = strutil::trim(buf);
             std::string reply = handler(cmd);
             if (reply.empty() || reply.back() != '\n') reply.push_back('\n');
             (void)::send(client, reply.data(), reply.size(), MSG_NOSIGNAL);

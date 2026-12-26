@@ -71,8 +71,9 @@ void IconCache::rebuildSearchDirs() {
     };
     for (const char* sub : kDefaultSubdirs) theme_subdirs.push_back(sub);
 
-    for (const auto& base : data_dirs) {
-        for (const auto& sub : theme_subdirs) {
+    // Пользовательский icon_pack имеет приоритет во всех XDG-каталогах перед fallback-темами.
+    for (const auto& sub : theme_subdirs) {
+        for (const auto& base : data_dirs) {
             std::string full = base + "/" + sub;
             std::error_code ec;
             if (fs::is_directory(full, ec)) {

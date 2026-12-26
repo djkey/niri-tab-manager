@@ -22,10 +22,12 @@ struct WorkspaceInfo {
 };
 
 struct RowCard {
-    WindowCard* card = nullptr;
+    uint64_t card_id = 0;
     int width = 0;
     int orig_col_idx = 0;
     bool is_peek = false;
+    int col = 0;
+    CardRect rect;
 };
 
 struct WorkspaceRow {

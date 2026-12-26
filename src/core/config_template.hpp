@@ -34,6 +34,7 @@ inline void writeConfigTemplate(std::ostream& out, const Config& cfg) {
         << "# - list   : классическое выпадающее меню с подменю по клику ПКМ\n"
         << "context_menu = " << menu_mode << "\n\n"
         << "# Пропускать ли клики мыши через верхнюю прозрачную область карты:\n"
+        << "# (при true также отключается закрытие карты кликом по пустому месту)\n"
         << "# - true / false\n"
         << "pass_through_top = " << (general.pass_through_top ? "true" : "false") << "\n\n"
         << "# Предпочитаемая тема иконок (например, Papirus, Papirus-Dark, Adwaita).\n"
@@ -89,7 +90,7 @@ inline void writeConfigTemplate(std::ostream& out, const Config& cfg) {
         << "title_main_font_size = " << theme.title_main_font_size << "\n"
         << "title_sub_font_size = " << theme.title_sub_font_size << "\n\n"
 
-        << "# Вертикальный градиент затемнения (scrim): верх, середина (25%) и низ экрана.\n"
+        << "# Вертикальный градиент затемнения (scrim): верх области, 25% высоты scrim и низ экрана.\n"
         << "scrim_top = " << theme.scrim_top.toHex() << "\n"
         << "scrim_mid = " << theme.scrim_mid.toHex() << "\n"
         << "scrim_bottom = " << theme.scrim_bottom.toHex() << "\n\n"

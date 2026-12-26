@@ -134,6 +134,7 @@ bool ListMenu::updateCursor(double x, double y, int monitor_w, int monitor_h) {
             sub_open_ = false;
             sub_parent_idx_ = -1;
             sub_hovered_idx_ = -1;
+            sub_open_progress_ = 1.0;
             sub_items_.clear();
         }
     }

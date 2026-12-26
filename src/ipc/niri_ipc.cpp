@@ -1,5 +1,6 @@
 #include "ipc/niri_ipc.hpp"
 #include "core/paths.hpp"
+#include "core/process_control.hpp"
 #include "core/state_store.hpp"
 #include "core/string_util.hpp"
 
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -165,7 +167,9 @@ bool NiriIpc::sendRequest(const nlohmann::json& req, nlohmann::json* reply) {
 // Обёртка для отправки действия Niri в формате {"Action": ...}.
 bool NiriIpc::sendAction(const nlohmann::json& action) {
     nlohmann::json req = {{"Action", action}};
-    return sendRequest(req);
+    nlohmann::json reply;
+    if (!sendRequest(req, &reply)) return false;
+    return reply.is_object() && !reply.contains("Err");
 }
 
 // Вычитывает все доступные строки JSON из EventStream и обновляет состояние окон/столов.
@@ -196,10 +200,11 @@ bool NiriIpc::processEvents() {
         return changed;
     }
 
+    size_t offset = 0;
     size_t pos = 0;
-    while ((pos = read_buf_.find('\n')) != std::string::npos) {
-        std::string line = read_buf_.substr(0, pos);
-        read_buf_.erase(0, pos + 1);
+    while ((pos = read_buf_.find('\n', offset)) != std::string::npos) {
+        std::string_view line(read_buf_.data() + offset, pos - offset);
+        offset = pos + 1;
         if (line.empty()) continue;
         try {
             auto j = nlohmann::json::parse(line);
@@ -208,17 +213,22 @@ bool NiriIpc::processEvents() {
             std::cerr << "[niri] Event parse error: " << e.what() << "\n";
         }
     }
+    if (offset > 0) {
+        read_buf_.erase(0, offset);
+    }
 
     return changed;
 }
 
-// Пересобирает список windows_, сохраняя локальные custom_color и is_fullscreen по id.
+// Пересобирает список windows_, сохраняя локальные custom_color, is_fullscreen и is_frozen по id.
 void NiriIpc::replaceWindowsList(const nlohmann::json& list) {
     std::unordered_map<uint64_t, std::optional<Color>> saved_colors;
     std::unordered_map<uint64_t, bool> saved_fs;
+    std::unordered_map<uint64_t, bool> saved_frozen;
     for (const auto& w : windows_) {
         if (w.custom_color.has_value()) saved_colors[w.id] = w.custom_color;
         if (w.is_fullscreen) saved_fs[w.id] = true;
+        if (w.is_frozen) saved_frozen[w.id] = true;
     }
     windows_.clear();
     for (const auto& item : list) {
@@ -229,6 +239,7 @@ void NiriIpc::replaceWindowsList(const nlohmann::json& list) {
             card.custom_color = it->second;
         }
         if (saved_fs.count(card.id) > 0) card.is_fullscreen = true;
+        if (saved_frozen.count(card.id) > 0) card.is_frozen = true;
         attachApp(card);
         windows_.push_back(std::move(card));
     }
@@ -263,9 +274,15 @@ bool NiriIpc::applyEvent(const nlohmann::json& ev) {
             uint64_t id = data.value("id", uint64_t{0});
             bool focused = data.value("focused", false);
             std::string target_output;
+            bool found = false;
             for (const auto& ws : workspaces_) {
-                if (ws.id == id) target_output = ws.output;
+                if (ws.id == id) {
+                    target_output = ws.output;
+                    found = true;
+                    break;
+                }
             }
+            if (!found) return false;
             for (auto& ws : workspaces_) {
                 if (ws.output == target_output) ws.is_active = (ws.id == id);
                 if (focused) ws.is_focused = (ws.id == id);
@@ -321,6 +338,9 @@ bool NiriIpc::applyEvent(const nlohmann::json& ev) {
             windows_.erase(std::remove_if(windows_.begin(), windows_.end(), [id](const WindowCard& w) {
                 return w.id == id;
             }), windows_.end());
+            for (auto& ws : workspaces_) {
+                if (ws.active_window_id == id) ws.active_window_id = 0;
+            }
             return windows_.size() != old_size;
         }
 
@@ -431,6 +451,13 @@ bool NiriIpc::focusWorkspace(int idx) {
     return sendAction({{"FocusWorkspace", {{"reference", {{"Index", idx}}}}}});
 }
 
+// Обновляет кэшированный статус заморозки (/proc/<pid>/stat) для всех окон вне цикла рендера.
+void NiriIpc::refreshFrozenStates() {
+    for (auto& w : windows_) {
+        w.is_frozen = process_control::isFrozen(w.pid);
+    }
+}
+
 // Синхронно перечитывает списки воркспейсов и окон из $NIRI_SOCKET.
 void NiriIpc::refreshSnapshot() {
     nlohmann::json reply;
@@ -448,6 +475,7 @@ void NiriIpc::refreshSnapshot() {
             reply.is_object() && reply.contains("Ok") && reply["Ok"].is_object() &&
             reply["Ok"].contains("Windows") && reply["Ok"]["Windows"].is_array()) {
             replaceWindowsList(reply["Ok"]["Windows"]);
+            refreshFrozenStates();
         }
     } catch (const std::exception& e) {
         std::cerr << "[niri] Snapshot parse error: " << e.what() << "\n";
@@ -555,7 +583,7 @@ bool NiriIpc::fullscreenWindow(uint64_t id) {
 bool NiriIpc::setWindowWidthProportion(uint64_t id, double proportion) {
     uint64_t prev_active = activeWindowId();
     int pct = std::max(10, std::min(100, static_cast<int>(std::lround(proportion * 100.0))));
-    focusWindow(id);
+    if (!focusWindow(id)) return false;
     bool ok = sendAction({{"SetColumnWidth", {{"change", {{"SetProportion", static_cast<double>(pct)}}}}}});
     if (prev_active != 0 && prev_active != id) {
         focusWindow(prev_active);

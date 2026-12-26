@@ -60,6 +60,7 @@ void Renderer::warmup(const Config& cfg) {
 void Renderer::render(
     cairo_t* cr,
     const MapLayout& layout,
+    const std::vector<WindowCard>& windows,
     const InputController& input,
     const Config& cfg) {
     // Полная очистка прозрачного слоя
@@ -103,14 +104,19 @@ void Renderer::render(
             continue;
         }
         for (const auto& rc : row.cards) {
-            if (!rc.card) continue;
+            if (rc.card_id == 0) continue;
             // Закрывающиеся карточки рисуем ниже отдельно — с наклоном и исчезновением.
-            if (closing.count(rc.card->id) > 0) continue;
+            if (closing.count(rc.card_id) > 0) continue;
+            const WindowCard* card = nullptr;
+            for (const auto& w : windows) {
+                if (w.id == rc.card_id) { card = &w; break; }
+            }
+            if (!card) continue;
             bool is_placeholder = drag.is_dragging &&
-                std::find(drag.moving_ids.begin(), drag.moving_ids.end(), rc.card->id) != drag.moving_ids.end();
+                std::find(drag.moving_ids.begin(), drag.moving_ids.end(), card->id) != drag.moving_ids.end();
             drawCard(
-                cr, *rc.card,
-                rc.card->rect.x, rc.card->rect.y, rc.card->rect.w, rc.card->rect.h,
+                cr, *card,
+                card->rect.x, card->rect.y, card->rect.w, card->rect.h,
                 row.opacity, false, is_placeholder, cfg);
         }
     }
@@ -474,7 +480,7 @@ void Renderer::drawCard(
 
 // Рендерит встроенный SVG-значок один раз в белую маску и кэширует её в памяти Renderer.
 cairo_surface_t* Renderer::getActionIconMask(MenuAction act, bool alt_variant, int px) {
-    int key = static_cast<int>(act) * 2 + (alt_variant ? 1 : 0);
+    int key = (static_cast<int>(act) * 2 + (alt_variant ? 1 : 0)) | (px << 8);
     auto it = radial_icon_cache_.find(key);
     if (it != radial_icon_cache_.end()) return it->second;
 

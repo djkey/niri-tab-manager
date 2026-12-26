@@ -44,6 +44,10 @@ WaylandApp::~WaylandApp() {
 // Подключается к Wayland, получает глобальные объекты, создаёт триггер согласно секции [trigger].
 bool WaylandApp::init() {
     xkb_ctx_ = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if (!xkb_ctx_) {
+        std::cerr << "[wayland] Failed to create xkb context\n";
+        return false;
+    }
     display_ = wl_display_connect(nullptr);
     if (!display_) {
         std::cerr << "[wayland] Failed to connect to Wayland display\n";
@@ -242,6 +246,7 @@ void WaylandApp::paintTriggerBuffer() {
 // Создаёт полноэкранную layer-shell поверхность для отрисовки карты поверх обычных окон.
 bool WaylandApp::createOverlaySurface() {
     if (overlay_surface_) return true;
+    if (!compositor_ || !layer_shell_) return false;
     overlay_configured_ = false;
     overlay_surface_ = wl_compositor_create_surface(compositor_);
     overlay_layer_ = zwlr_layer_shell_v1_get_layer_surface(
@@ -365,22 +370,25 @@ void WaylandApp::show(bool pinned) {
     open_progress_ = 0.0;
     overlay_animating_ = true;
     last_input_scrim_y_ = -1;
+    niri_.refreshFrozenStates();
+    // Сбрасываем старые смещения перед первым rebuild(), чтобы не тащить скролл с прошлого открытия.
+    std::unordered_map<uint64_t, int> empty_col_scroll;
     layout_.rebuild(
-        niri_, cfg_, width_, height_, 0.0,
-        view_left_cache_, input_.colScrollMap());
+        niri_.workspaces(), niri_.windowsMut(), cfg_, width_, height_, 0.0,
+        view_left_cache_, empty_col_scroll);
     // Сразу пересчитываем активную строку и ставим скролл на неё
-    input_.reset(layout_, niri_.activeWindowId());
-    // Чистим кэши по ws_id от уже закрытых рабочих столов.
+    input_.reset(layout_, niri_.activeWindowId(), layout_.maxScrollRow(cfg_));
+    prev_spacer_x_.clear();
+    // Чистим кэш позиций камер от уже закрытых рабочих столов.
     for (auto it = view_left_cache_.begin(); it != view_left_cache_.end(); ) {
         if (!niri_.findWorkspaceById(it->first)) it = view_left_cache_.erase(it);
         else ++it;
     }
-    for (auto it = prev_spacer_x_.begin(); it != prev_spacer_x_.end(); ) {
-        if (!niri_.findWorkspaceById(it->first)) it = prev_spacer_x_.erase(it);
-        else ++it;
-    }
     has_anim_time_ = false;
-    createOverlaySurface();
+    if (!createOverlaySurface()) {
+        forceHide();
+        return;
+    }
     updateInputRegion();
     dirty_ = true;
     flush();
@@ -455,8 +463,8 @@ void WaylandApp::redrawIfNeeded() {
     if (!visible_ || !dirty_ || !overlay_configured_ || !overlay_surface_) return;
     ShmBuffer* buf = acquireOverlayBuffer(width_, height_);
     if (!buf) {
-        // Оба буфера заняты: ставим frame-callback, чтобы не потерять закрытие/анимацию.
-        if ((input_.isAnimating() || overlay_animating_ || input_.hasPendingClosingFade(niri_)) && !frame_cb_) {
+        // Оба буфера заняты: ставим frame-callback, чтобы не потерять текущий dirty-кадр/закрытие/анимацию.
+        if (!frame_cb_) {
             static const wl_callback_listener frame_listener = { onFrameDone };
             frame_cb_ = wl_surface_frame(overlay_surface_);
             wl_callback_add_listener(frame_cb_, &frame_listener, this);
@@ -468,7 +476,7 @@ void WaylandApp::redrawIfNeeded() {
 
     // Перед отрисовкой актуализируем геометрию (например, после события Niri или скролла)
     layout_.rebuild(
-        niri_, cfg_, width_, height_, input_.verticalScrollRow(),
+        niri_.workspaces(), niri_.windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
         view_left_cache_, input_.colScrollMap(), &input_.rowSlidePx());
 
     // Компенсируем любой скачок базового spacer_x (горизонтальный скролл, клик ЛКМ, стрелки/Tab) плавным сдвигом.
@@ -489,7 +497,7 @@ void WaylandApp::redrawIfNeeded() {
     }
     if (seeded_slide) {
         layout_.rebuild(
-            niri_, cfg_, width_, height_, input_.verticalScrollRow(),
+            niri_.workspaces(), niri_.windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
             view_left_cache_, input_.colScrollMap(), &input_.rowSlidePx());
     }
 
@@ -499,7 +507,7 @@ void WaylandApp::redrawIfNeeded() {
         updateInputRegion();
     }
     cairo_t* cr = cairo_create(buf->cairo_surface);
-    renderer_.render(cr, layout_, input_, cfg_);
+    renderer_.render(cr, layout_, niri_.windows(), input_, cfg_);
     cairo_destroy(cr);
 
     buf->busy = true;
@@ -598,12 +606,15 @@ void WaylandApp::onRegistryGlobal(void* data, wl_registry* reg, uint32_t name, c
     std::string_view name_sv(iface);
 
     if (name_sv == wl_compositor_interface.name) {
+        self->compositor_name_ = name;
         self->compositor_ = static_cast<wl_compositor*>(
             wl_registry_bind(reg, name, &wl_compositor_interface, std::min<uint32_t>(ver, 4)));
     } else if (name_sv == wl_shm_interface.name) {
+        self->shm_name_ = name;
         self->shm_ = static_cast<wl_shm*>(
             wl_registry_bind(reg, name, &wl_shm_interface, 1));
     } else if (name_sv == zwlr_layer_shell_v1_interface.name) {
+        self->layer_shell_name_ = name;
         self->layer_shell_ = static_cast<zwlr_layer_shell_v1*>(
             wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, std::min<uint32_t>(ver, 4)));
     } else if (name_sv == wl_seat_interface.name && !self->seat_) {
@@ -611,14 +622,41 @@ void WaylandApp::onRegistryGlobal(void* data, wl_registry* reg, uint32_t name, c
             onSeatCapabilities,
             onSeatName,
         };
+        self->seat_name_ = name;
         self->seat_ = static_cast<wl_seat*>(
             wl_registry_bind(reg, name, &wl_seat_interface, std::min<uint32_t>(ver, 7)));
         wl_seat_add_listener(self->seat_, &seat_listener, self);
     }
 }
 
-// Заглушка удаления Wayland-глобала.
-void WaylandApp::onRegistryRemove(void*, wl_registry*, uint32_t) {}
+// Освобождает привязанные Wayland-глобалы при их удалении композитором.
+void WaylandApp::onRegistryRemove(void* data, wl_registry*, uint32_t name) {
+    auto* self = static_cast<WaylandApp*>(data);
+    if (name == self->seat_name_) {
+        if (self->pointer_) { wl_pointer_destroy(self->pointer_); self->pointer_ = nullptr; }
+        if (self->keyboard_) { wl_keyboard_destroy(self->keyboard_); self->keyboard_ = nullptr; }
+        if (self->seat_) { wl_seat_destroy(self->seat_); self->seat_ = nullptr; }
+        self->pointer_focus_ = nullptr;
+        self->hover_trigger_pending_ = false;
+        self->bindings_.clear();
+        self->seat_name_ = 0;
+    } else if (name == self->layer_shell_name_) {
+        self->forceHide();
+        self->destroyTriggerSurface();
+        if (self->layer_shell_) { zwlr_layer_shell_v1_destroy(self->layer_shell_); self->layer_shell_ = nullptr; }
+        self->layer_shell_name_ = 0;
+    } else if (name == self->shm_name_) {
+        self->forceHide();
+        self->destroyTriggerSurface();
+        if (self->shm_) { wl_shm_destroy(self->shm_); self->shm_ = nullptr; }
+        self->shm_name_ = 0;
+    } else if (name == self->compositor_name_) {
+        self->forceHide();
+        self->destroyTriggerSurface();
+        if (self->compositor_) { wl_compositor_destroy(self->compositor_); self->compositor_ = nullptr; }
+        self->compositor_name_ = 0;
+    }
+}
 
 // Создаёт обработчики мыши и клавиатуры, когда композитор объявляет их возможности.
 void WaylandApp::onSeatCapabilities(void* data, wl_seat* seat, uint32_t caps) {
@@ -700,7 +738,7 @@ void WaylandApp::onPointerLeave(void* data, wl_pointer*, uint32_t, wl_surface* s
 // Передаёт движение курсора по overlay в InputController.
 void WaylandApp::onPointerMotion(void* data, wl_pointer*, uint32_t, wl_fixed_t sx, wl_fixed_t sy) {
     auto* self = static_cast<WaylandApp*>(data);
-    if (self->pointer_focus_ == self->overlay_surface_ && !self->closing_) {
+    if (self->overlay_surface_ && self->pointer_focus_ == self->overlay_surface_ && !self->closing_) {
         auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->niri_, self->cfg_);
         self->handleInputResult(res);
     }
@@ -710,11 +748,11 @@ void WaylandApp::onPointerMotion(void* data, wl_pointer*, uint32_t, wl_fixed_t s
 void WaylandApp::onPointerButton(void* data, wl_pointer*, uint32_t, uint32_t, uint32_t button, uint32_t state) {
     auto* self = static_cast<WaylandApp*>(data);
     bool pressed = (state == WL_POINTER_BUTTON_STATE_PRESSED);
-    if (self->pointer_focus_ == self->trigger_surface_) {
+    if (self->trigger_surface_ && self->pointer_focus_ == self->trigger_surface_) {
         if (pressed && self->cfg_.trigger.mode == TriggerMode::Click) self->show();
         return;
     }
-    if (self->pointer_focus_ == self->overlay_surface_) {
+    if (self->overlay_surface_ && self->pointer_focus_ == self->overlay_surface_) {
         if (self->closing_) {
             if (pressed) self->forceHide();
             return;
@@ -733,7 +771,7 @@ void WaylandApp::onPointerButton(void* data, wl_pointer*, uint32_t, uint32_t, ui
 // Накапливает дельты горизонтального/вертикального скролла до события wl_pointer::frame.
 void WaylandApp::onPointerAxis(void* data, wl_pointer*, uint32_t, uint32_t axis, wl_fixed_t value) {
     auto* self = static_cast<WaylandApp*>(data);
-    if (self->closing_ || self->pointer_focus_ != self->overlay_surface_) return;
+    if (self->closing_ || !self->overlay_surface_ || self->pointer_focus_ != self->overlay_surface_) return;
     double v = wl_fixed_to_double(value);
     if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) self->pending_axis_x_ += v;
     else if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) self->pending_axis_y_ += v;
@@ -842,8 +880,9 @@ void WaylandApp::onKeyboardRepeatInfo(void*, wl_keyboard*, int32_t, int32_t) {}
 void WaylandApp::onOverlayConfigure(void* data, zwlr_layer_surface_v1* ls, uint32_t serial, uint32_t w, uint32_t h) {
     auto* self = static_cast<WaylandApp*>(data);
     zwlr_layer_surface_v1_ack_configure(ls, serial);
-    if (w > 0) self->width_ = static_cast<int>(w);
-    if (h > 0) self->height_ = static_cast<int>(h);
+    constexpr uint32_t kMaxSurfDim = 32768;
+    if (w > 0) self->width_ = static_cast<int>(std::min(w, kMaxSurfDim));
+    if (h > 0) self->height_ = static_cast<int>(std::min(h, kMaxSurfDim));
     self->overlay_configured_ = true;
     self->updateInputRegion();
     self->dirty_ = true;
@@ -860,15 +899,18 @@ void WaylandApp::onOverlayClosed(void* data, zwlr_layer_surface_v1*) {
 void WaylandApp::onTriggerConfigure(void* data, zwlr_layer_surface_v1* ls, uint32_t serial, uint32_t w, uint32_t h) {
     auto* self = static_cast<WaylandApp*>(data);
     zwlr_layer_surface_v1_ack_configure(ls, serial);
-    if (w > 0) self->trigger_w_ = static_cast<int>(w);
-    if (h > 0) self->trigger_h_ = static_cast<int>(h);
-    if (w > 0 && (self->cfg_.trigger.position == TriggerPosition::Bottom ||
-                  self->cfg_.trigger.position == TriggerPosition::Top)) {
-        self->width_ = static_cast<int>(w);
+    constexpr uint32_t kMaxSurfDim = 32768;
+    int cw = (w > 0) ? static_cast<int>(std::min(w, kMaxSurfDim)) : 0;
+    int ch = (h > 0) ? static_cast<int>(std::min(h, kMaxSurfDim)) : 0;
+    if (cw > 0) self->trigger_w_ = cw;
+    if (ch > 0) self->trigger_h_ = ch;
+    if (cw > 0 && (self->cfg_.trigger.position == TriggerPosition::Bottom ||
+                   self->cfg_.trigger.position == TriggerPosition::Top)) {
+        self->width_ = cw;
     }
-    if (h > 0 && (self->cfg_.trigger.position == TriggerPosition::Left ||
-                  self->cfg_.trigger.position == TriggerPosition::Right)) {
-        self->height_ = static_cast<int>(h);
+    if (ch > 0 && (self->cfg_.trigger.position == TriggerPosition::Left ||
+                   self->cfg_.trigger.position == TriggerPosition::Right)) {
+        self->height_ = ch;
     }
     self->paintTriggerBuffer();
 }

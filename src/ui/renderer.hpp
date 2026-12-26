@@ -21,6 +21,7 @@ public:
     void render(
         cairo_t* cr,
         const MapLayout& layout,
+        const std::vector<WindowCard>& windows,
         const InputController& input,
         const Config& cfg);
     // Прогревает fontconfig/Pango и маски SVG-иконок кругового меню при старте демона.

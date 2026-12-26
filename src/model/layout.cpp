@@ -7,7 +7,8 @@ namespace tabmgr {
 
 // Полностью пересчитывает геометрию карты: положение scrim, строк, карточек, вьюпорта и прозрачностей.
 void MapLayout::rebuild(
-    NiriIpc& niri,
+    const std::vector<WorkspaceInfo>& wss,
+    std::vector<WindowCard>& wins,
     const Config& cfg,
     int mon_w,
     int mon_h,
@@ -29,8 +30,6 @@ void MapLayout::rebuild(
     scroll_area_y = scrim_y + (scrim_h - scroll_area_h) / 2;
 
     rows.clear();
-    const auto& wss = niri.workspaces();
-    auto& wins = niri.windowsMut();
 
     int max_ws_idx = 1;
     for (const auto& ws : wss) {
@@ -120,22 +119,26 @@ void MapLayout::rebuild(
         int cur_x = row.track_x;
         for (size_t c = 0; c < row.cards.size(); ++c) {
             auto& rc = row.cards[c];
-            WindowCard* w = rc.card;
-            w->ws_idx = row.ws_idx;
-            w->slot_idx = static_cast<int>(c);
-            w->orig_col_idx = rc.orig_col_idx;
-            w->card_w = rc.width;
-            w->is_peek = rc.is_peek;
-            w->rect = {cur_x, row.y, rc.width, row.height};
+            rc.rect = {cur_x, row.y, rc.width, row.height};
+            for (auto& w : wins) {
+                if (w.id != rc.card_id) continue;
+                w.ws_idx = row.ws_idx;
+                w.slot_idx = static_cast<int>(c);
+                w.orig_col_idx = rc.orig_col_idx;
+                w.card_w = rc.width;
+                w.is_peek = rc.is_peek;
+                w.rect = rc.rect;
 
-            bool is_anchor = (w->id == row.active_window_id) ||
-                             (row.active_window_id == 0 && w->is_focused);
-            if (is_anchor && row.is_active) {
-                w->state = CardState::FocusedActive;
-            } else if (is_anchor) {
-                w->state = CardState::TargetAnchor;
-            } else {
-                w->state = CardState::Normal;
+                bool is_anchor = (w.id == row.active_window_id) ||
+                                 (row.active_window_id == 0 && w.is_focused);
+                if (is_anchor && row.is_active) {
+                    w.state = CardState::FocusedActive;
+                } else if (is_anchor) {
+                    w.state = CardState::TargetAnchor;
+                } else {
+                    w.state = CardState::Normal;
+                }
+                break;
             }
 
             cur_x += rc.width + l.card_gap;
@@ -156,18 +159,18 @@ int MapLayout::rowIndexForActive() const {
     return 0;
 }
 
-// Ищет карточку окна под координатами (px, py) среди видимых строк.
-WindowCard* MapLayout::hitTestCard(int px, int py) const {
+// Возвращает id карточки окна под координатами (px, py) среди видимых строк или 0, если мимо.
+uint64_t MapLayout::hitTestCard(int px, int py) const {
     for (const auto& row : rows) {
         if (row.is_new_ws_row || row.opacity <= 0.01) continue;
         if (py < row.y || py > row.y + row.height) continue;
         for (const auto& rc : row.cards) {
-            if (rc.card && rc.card->hitTest(px, py)) {
-                return rc.card;
+            if (rc.card_id != 0 && rc.rect.contains(px, py)) {
+                return rc.card_id;
             }
         }
     }
-    return nullptr;
+    return 0;
 }
 
 // Проверяет, попал ли клик в слот создания нового стола "+ New".

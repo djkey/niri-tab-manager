@@ -31,11 +31,6 @@ void printHelp() {
         << "  help         Show this help message (-h, --help)\n";
 }
 
-// Возвращает путь к config.ini (аналогично Config::defaultPath()).
-std::string configPath() {
-    return tabmgr::paths::defaultConfigPath();
-}
-
 } // namespace
 
 // Точка входа клиента nirimapctl: отправляет одну команду в UNIX-сокет демона.
@@ -48,7 +43,7 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "config") {
-        std::string cfg = configPath();
+        std::string cfg = tabmgr::paths::defaultConfigPath();
         const char* editor = std::getenv("VISUAL");
         if (!editor || !*editor) editor = std::getenv("EDITOR");
         if (editor && *editor) {
@@ -67,6 +62,7 @@ int main(int argc, char** argv) {
         }
         // Если $VISUAL/$EDITOR не задан или не запустился — открываем через системный xdg-open
         // (стандартный xdg-open из xdg-utils не поддерживает разделитель "--").
+        if (!cfg.empty() && cfg[0] == '-') cfg.insert(0, "./");
         ::execlp("xdg-open", "xdg-open", cfg.c_str(), static_cast<char*>(nullptr));
         std::cerr << "Failed to open " << cfg << ": " << std::strerror(errno) << "\n";
         return 1;

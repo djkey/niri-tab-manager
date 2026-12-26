@@ -3,6 +3,7 @@
 #include <csignal>
 #include <fstream>
 #include <string>
+#include <unistd.h>
 #include <unordered_set>
 
 namespace tabmgr::process_control {
@@ -13,7 +14,7 @@ namespace {
 void sendToUnique(const std::vector<int32_t>& pids, int sig) {
     std::unordered_set<int32_t> seen;
     for (int32_t pid : pids) {
-        if (pid <= 0) continue;
+        if (pid <= 0 || pid == ::getpid()) continue;
         if (seen.insert(pid).second) {
             ::kill(pid, sig);
         }

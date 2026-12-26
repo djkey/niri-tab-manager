@@ -30,7 +30,7 @@ void printHelp() {
         << "Options:\n"
         << "  -h, --help, help   Show this help message\n\n"
         << "Control the running daemon with nirimapctl:\n"
-        << "  toggle, open, pin, close, status, reload, reset, config\n\n"
+        << "  toggle, open, pin, close, status, reload, reset, config, help\n\n"
         << "Files:\n"
         << "  Config:     " << tabmgr::paths::defaultConfigPath() << "\n"
         << "  App colors: " << tabmgr::paths::defaultAppColorsPath() << "\n";
@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
         }
         if (niri_fd >= 0 && fds.size() > 2 && (fds[2].revents & (POLLIN | POLLERR | POLLHUP))) {
             if (niri.processEvents()) {
-                // processEvents() может пересоздать vector windows_ — сбрасываем устаревшие WindowCard*.
+                // Сбрасываем старые строки раскладки после обновления списка окон.
                 layout.rows.clear();
                 wayland.markDirty();
             }

@@ -162,7 +162,9 @@ void Renderer::drawSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& c
     cairo_arc(cr, cx, cy, r_out - 2.0, f0, f1);
     cairo_arc_negative(cr, cx, cy, r_in + 4.0, f1, f0);
     cairo_close_path(cr);
-    setColor(cr, menu.dialOnFullButton() ? Color::rgba(0, 229, 255, 0.35) : Color::rgba(22, 25, 34, 0.90));
+    Color full_hover_fill = cfg.theme.active_border;
+    full_hover_fill.a = 0.35;
+    setColor(cr, menu.dialOnFullButton() ? full_hover_fill : Color::rgba(22, 25, 34, 0.90));
     cairo_fill_preserve(cr);
     cairo_set_line_width(cr, menu.dialOnFullButton() ? 2.0 : 1.0);
     setColor(cr, menu.dialOnFullButton() ? cfg.theme.active_border : Color::rgba(90, 100, 122, 0.55));

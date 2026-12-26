@@ -1,7 +1,6 @@
 #pragma once
 
 #include "core/config.hpp"
-#include "ipc/niri_ipc.hpp"
 #include "model/workspace_row.hpp"
 
 #include <unordered_map>
@@ -34,7 +33,8 @@ struct MapLayout {
     std::vector<WorkspaceRow> rows;
 
     void rebuild(
-        NiriIpc& niri,
+        const std::vector<WorkspaceInfo>& wss,
+        std::vector<WindowCard>& wins,
         const Config& cfg,
         int mon_w,
         int mon_h,
@@ -46,7 +46,8 @@ struct MapLayout {
     double maxScrollRow(const Config& cfg) const;
     int rowIndexForActive() const;
 
-    WindowCard* hitTestCard(int px, int py) const;
+    // Возвращает id карточки окна под координатами (px, py) или 0, если мимо.
+    uint64_t hitTestCard(int px, int py) const;
     const WorkspaceRow* hitTestNewWsRow(int px, int py) const;
     DropTarget computeDropTarget(
         int px,

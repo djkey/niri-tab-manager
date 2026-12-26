@@ -1,4 +1,5 @@
 #include "input/input.hpp"
+#include "ipc/niri_ipc.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -96,9 +97,9 @@ bool InputController::stepAnimations(double dt, NiriIpc& niri, const MapLayout& 
         // Обновляем цель по реальному положению карточки в layout, если Niri уже перенёс окно.
         for (const auto& row : layout.rows) {
             for (const auto& rc : row.cards) {
-                if (rc.card && rc.card->id == drop_anim_.target_id) {
-                    drop_anim_.target_x = rc.card->rect.x;
-                    drop_anim_.target_y = rc.card->rect.y;
+                if (rc.card_id == drop_anim_.target_id) {
+                    drop_anim_.target_x = rc.rect.x;
+                    drop_anim_.target_y = rc.rect.y;
                     break;
                 }
             }

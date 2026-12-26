@@ -6,7 +6,7 @@
 
 namespace tabmgr {
 
-// Двойной SHM-буфер Wayland, обёрнутый в поверхность Cairo ARGB32.
+// Один SHM-буфер Wayland, обёрнутый в поверхность Cairo ARGB32 (для double buffering используется пара).
 struct ShmBuffer {
     wl_buffer* buffer = nullptr;
     void* data = nullptr;

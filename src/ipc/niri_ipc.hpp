@@ -11,7 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 namespace tabmgr {
 
@@ -63,6 +63,8 @@ public:
     void saveAppColors(const std::string& path = appColorsPath()) const;
     // Перечитывает текущий снимок столов и окон из $NIRI_SOCKET (нужно после группового переноса).
     void refreshSnapshot();
+    // Обновляет кэшированный флаг is_frozen (/proc/<pid>/stat) для всех окон.
+    void refreshFrozenStates();
 
     // Комплексный перенос окна на другой стол/колонку с восстановлением вьюпорта
     void moveWindowToWorkspaceAndColumn(
