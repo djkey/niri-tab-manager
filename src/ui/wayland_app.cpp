@@ -507,7 +507,18 @@ void WaylandApp::redrawIfNeeded() {
         updateInputRegion();
     }
     cairo_t* cr = cairo_create(buf->cairo_surface);
-    renderer_.render(cr, layout_, niri_.windows(), input_, cfg_);
+    RenderView view{
+        input_.cursorX(),
+        input_.cursorY(),
+        input_.newWsHoverT(),
+        &input_.dragState(),
+        &input_.dropTarget(),
+        &input_.dropAnim(),
+        &input_.closingCards(),
+        &input_.radialMenu(),
+        &input_.listMenu(),
+    };
+    renderer_.render(cr, layout_, niri_.windows(), view, cfg_);
     cairo_destroy(cr);
 
     buf->busy = true;

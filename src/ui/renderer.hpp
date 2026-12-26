@@ -2,8 +2,8 @@
 
 #include "core/config.hpp"
 #include "ui/icon_cache.hpp"
-#include "input/input.hpp"
 #include "model/layout.hpp"
+#include "input/render_view.hpp"
 
 #include <cairo/cairo.h>
 #include <unordered_map>
@@ -22,7 +22,7 @@ public:
         cairo_t* cr,
         const MapLayout& layout,
         const std::vector<WindowCard>& windows,
-        const InputController& input,
+        const RenderView& view,
         const Config& cfg);
     // Прогревает fontconfig/Pango и маски SVG-иконок кругового меню при старте демона.
     void warmup(const Config& cfg);

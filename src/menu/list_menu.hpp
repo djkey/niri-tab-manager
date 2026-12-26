@@ -34,7 +34,6 @@ public:
     int hoveredIndex() const { return hovered_idx_; }
     double openProgress() const { return open_progress_; }
     bool applyToApp() const { return apply_to_app_; }
-    bool isFullscreen() const { return is_fullscreen_; }
     const std::vector<uint64_t>& targetWindowIds() const { return target_ids_; }
     const std::vector<ListMenuItem>& items() const { return items_; }
 

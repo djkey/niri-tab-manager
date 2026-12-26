@@ -141,8 +141,6 @@ void MapLayout::rebuild(
                 if (w.id != rc.card_id) continue;
                 w.ws_idx = row.ws_idx;
                 w.slot_idx = slot_idx;
-                w.orig_col_idx = rc.orig_col_idx;
-                w.card_w = rc.width;
                 w.is_peek = rc.is_peek;
                 w.rect = rc.rect;
 

@@ -204,7 +204,6 @@ WorkspaceRow buildWorkspaceRow(
     }
 
     row.first_vp_idx = first_vp;
-    row.total_tiled = total_tiled;
 
     // Горизонтальный скролл активен, если окон >= 3, и позволяет докрутить
     // любое окно — от самого первого (0) до самого последнего (total_tiled - 1) — прямо в центр.
@@ -248,12 +247,6 @@ WorkspaceRow buildWorkspaceRow(
 
     row.cards = std::move(sliced_tiled);
     row.float_cards = std::move(floating_cards);
-
-    int total_sliced_w = 0;
-    for (size_t i = 0; i < row.cards.size(); ++i) {
-        total_sliced_w += row.cards[i].width + (i + 1 < row.cards.size() ? cfg.card_gap : 0);
-    }
-    row.right_span = std::max(viewport_w, total_sliced_w - row.left_width);
     return row;
 }
 

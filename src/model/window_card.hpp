@@ -62,15 +62,12 @@ public:
     // Вычисляемые поля раскладки и взаимодействия
     int ws_idx = 0;
     int slot_idx = 0;
-    int orig_col_idx = 0;
-    int card_w = 0;
     CardRect rect;
     CardState state = CardState::Normal;
     bool is_peek = false;
     bool is_hovered = false;
     double hover_t = 0.0; // Плавный прогресс наведения 0.0..1.0 для анимации
     bool is_selected = false;
-    bool is_dragging = false;
 
     // Возвращает кэшированный статус заморозки процесса (SIGSTOP).
     bool effectiveFrozen() const { return is_frozen; }
@@ -84,8 +81,6 @@ public:
     // Обновляет только геометрию/позицию из вложенного поля layout (WindowLayoutsChanged).
     void updateLayoutFromJson(const nlohmann::json& layout);
 
-    // Проверяет, попал ли клик/курсор в границы этой карточки.
-    bool hitTest(int px, int py) const { return rect.contains(px, py); }
     // Считает ширину карточки на миникарте пропорционально реальной ширине окна.
     int computeCardWidth(int monitor_width, double scale_k, int min_width) const;
 

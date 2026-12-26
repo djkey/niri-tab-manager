@@ -40,14 +40,12 @@ struct WorkspaceRow {
     std::vector<RowCard> cards;
     std::vector<RowCard> float_cards; // Отдельная правая карусель плавающих окон этого стола
     int left_width = 0;
-    int right_span = 0;
     int spacer_x = 0;
     int float_x = 0; // Экранная координата X начала правой зоны плавающих окон
     std::optional<int> active_screen_x;
     bool is_shifted = false;
 
     int first_vp_idx = 0;
-    int total_tiled = 0;
     int min_scroll_step = 0;
     int max_scroll_step = 0;
 

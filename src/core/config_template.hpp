@@ -157,7 +157,7 @@ inline void writeConfigTemplate(std::ostream& out, const Config& cfg) {
         << "# Допустимые значения: shift | ctrl | control | alt | super | mod | meta | a..z | 0..9 | f1..f12 | mouse4 | mouse5\n"
         << "# Если одна клавиша указана дважды, применяется первая по приоритету:\n"
         << "# app_select -> row_select -> multi_select (вторая отбрасывается).\n\n"
-        << "# Выделить все окна этой же программы (AppInfo) по всем рабочим столам.\n"
+        << "# Выделить все окна этой же программы по всем рабочим столам.\n"
         << "app_select = " << binds.app_select << "\n\n"
         << "# Выделить всю строку (все окна текущего рабочего стола).\n"
         << "row_select = " << binds.row_select << "\n\n"

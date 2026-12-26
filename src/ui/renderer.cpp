@@ -61,7 +61,7 @@ void Renderer::render(
     cairo_t* cr,
     const MapLayout& layout,
     const std::vector<WindowCard>& windows,
-    const InputController& input,
+    const RenderView& view,
     const Config& cfg) {
     // Полная очистка прозрачного слоя
     cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
@@ -93,13 +93,18 @@ void Renderer::render(
 
     drawViewportSegments(cr, layout, cfg);
 
-    const auto& drag = input.dragState();
-    const auto& closing = input.closingCards();
+    static const DragState kEmptyDrag;
+    static const DropTarget kEmptyDrop;
+    static const DropAnim kEmptyDropAnim;
+    static const std::unordered_map<uint64_t, ClosingCardAnim> kEmptyClosing;
+    const auto& drag = view.drag ? *view.drag : kEmptyDrag;
+    const auto& drop_target = view.drop_target ? *view.drop_target : kEmptyDrop;
+    const auto& closing = view.closing_cards ? *view.closing_cards : kEmptyClosing;
     for (const auto& row : layout.rows) {
         if (row.opacity <= 0.01) continue;
         if (row.is_new_ws_row) {
-            bool drop_hover = drag.is_dragging && input.dropTarget().is_new_ws_row && input.dropTarget().valid;
-            double ht = drop_hover ? 1.0 : input.newWsHoverT();
+            bool drop_hover = drag.is_dragging && drop_target.is_new_ws_row && drop_target.valid;
+            double ht = drop_hover ? 1.0 : view.new_ws_hover_t;
             drawNewWsSlot(cr, row, layout, cfg, ht);
             continue;
         }
@@ -189,15 +194,14 @@ void Renderer::render(
 
     // Индикатор места вставки и призрак под курсором рисуем поверх всего
     if (drag.is_dragging) {
-        const auto& dt = input.dropTarget();
-        if (dt.valid) {
+        if (drop_target.valid) {
             setColor(cr, cfg.theme.drop_indicator);
-            roundedRectPath(cr, dt.indicator_x, dt.indicator_y, cfg.layout.scaled().drop_indicator_width, dt.indicator_h, 2);
+            roundedRectPath(cr, drop_target.indicator_x, drop_target.indicator_y, cfg.layout.scaled().drop_indicator_width, drop_target.indicator_h, 2);
             cairo_fill(cr);
         }
         if (drag.ghost_card) {
-            int gx = static_cast<int>(std::lround(input.cursorX() - drag.grab_offset_x));
-            int gy = static_cast<int>(std::lround(input.cursorY() - drag.grab_offset_y));
+            int gx = static_cast<int>(std::lround(view.cursor_x - drag.grab_offset_x));
+            int gy = static_cast<int>(std::lround(view.cursor_y - drag.grab_offset_y));
             drawCard(cr, *drag.ghost_card, gx, gy, drag.ghost_w, drag.ghost_h, 1.0, true, false, cfg);
             if (drag.moving_ids.size() > 1) {
                 std::string badge = "x" + std::to_string(drag.moving_ids.size());
@@ -211,7 +215,7 @@ void Renderer::render(
         }
     }
 
-    const auto& drop_anim = input.dropAnim();
+    const auto& drop_anim = view.drop_anim ? *view.drop_anim : kEmptyDropAnim;
     if (drop_anim.active && drop_anim.card) {
         double raw_t = std::max(0.0, std::min(1.0, drop_anim.elapsed / std::max(0.001, drop_anim.duration)));
         double ease = 1.0 - std::pow(1.0 - raw_t, 3.0); // ease-out cubic
@@ -220,11 +224,11 @@ void Renderer::render(
         drawCard(cr, *drop_anim.card, gx, gy, drop_anim.w, drop_anim.h, 1.0, true, false, cfg);
     }
 
-    if (input.radialMenu().isOpen()) {
-        drawRadialMenu(cr, input.radialMenu(), cfg);
+    if (view.radial_menu && view.radial_menu->isOpen()) {
+        drawRadialMenu(cr, *view.radial_menu, cfg);
     }
-    if (input.listMenu().isOpen()) {
-        drawListMenu(cr, input.listMenu(), cfg);
+    if (view.list_menu && view.list_menu->isOpen()) {
+        drawListMenu(cr, *view.list_menu, cfg);
     }
 
     if (fade_content) {

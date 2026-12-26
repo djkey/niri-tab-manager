@@ -44,7 +44,7 @@ This installs two binaries: `nirimap` and `nirimapctl`.
 **With Flakes:**
 ```nix
 # In flake.nix inputs:
-inputs.nirimap.url = "github:djkey/niri-tab-manager/v1.3.1";
+inputs.nirimap.url = "github:djkey/niri-tab-manager/v1.4.0";
 
 # In environment.systemPackages (or home.packages):
 inputs.nirimap.packages.${pkgs.system}.default
@@ -55,7 +55,7 @@ inputs.nirimap.packages.${pkgs.system}.default
 nirimap = pkgs.callPackage (pkgs.fetchFromGitHub {
   owner = "djkey";
   repo = "niri-tab-manager"; # GitHub repository slug
-  rev = "v1.3.1";
+  rev = "v1.4.0";
   hash = pkgs.lib.fakeHash; # replace with the real hash Nix prints on first build
 }) {};
 ```

@@ -5,6 +5,7 @@
 #include "model/layout.hpp"
 #include "menu/list_menu.hpp"
 #include "menu/radial_menu.hpp"
+#include "input/render_view.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -15,45 +16,6 @@
 namespace tabmgr {
 
 class NiriIpc;
-
-struct DragState {
-    bool active_press = false;
-    bool is_dragging = false;
-    int float_target_ws_idx = 0;    // Целевой стол при перетаскивании в правую зону плавающих окон (0 = левая тайловая область)
-    uint64_t source_card_id = 0;
-    // Копия карточки по значению: безопасно даже если окно закроется во время перетаскивания.
-    std::optional<WindowCard> ghost_card;
-    int source_ws_idx = 0;
-    int orig_slot_idx = 0;
-    int ghost_w = 0;
-    int ghost_h = 0;
-    double press_x = 0.0;
-    double press_y = 0.0;
-    double grab_offset_x = 0.0;
-    double grab_offset_y = 0.0;
-    std::vector<uint64_t> moving_ids;
-};
-
-struct DropAnim {
-    bool active = false;
-    uint64_t target_id = 0;
-    std::optional<WindowCard> card;
-    double start_x = 0.0;
-    double start_y = 0.0;
-    double target_x = 0.0;
-    double target_y = 0.0;
-    int w = 0;
-    int h = 0;
-    double elapsed = 0.0;
-    double duration = 0.16;
-};
-
-struct ClosingCardAnim {
-    WindowCard card;
-    double tilt_t = 0.0;        // 0..1 наклон («потеряла опору») — висит под наклоном, пока окно живо в Niri
-    double fade_t = 0.0;        // 0..1 исчезновение — стартует только после исчезновения окна из Niri
-    bool gone_from_niri = false;
-};
 
 struct InputResult {
     bool dirty = false;
