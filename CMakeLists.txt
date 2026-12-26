@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(nirimap VERSION 1.4.0 LANGUAGES C CXX)
+project(nirimap VERSION 1.4.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -69,6 +69,7 @@ add_executable(nirimap
     src/model/desktop_entries.cpp
     src/core/process_control.cpp
     src/model/window_card.cpp
+    src/model/window_store.cpp
     src/model/workspace_row.cpp
     src/ipc/niri_ipc.cpp
     src/core/state_store.cpp

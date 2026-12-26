@@ -17,7 +17,7 @@ void InputController::seedRowSlide(uint64_t ws_id, double delta_px) {
 void InputController::startClosingAnim(const std::vector<uint64_t>& ids, const NiriIpc& niri) {
     for (uint64_t id : ids) {
         if (closing_cards_.count(id) > 0) continue;
-        if (const WindowCard* w = niri.findWindowById(id)) {
+        if (const WindowCard* w = niri.store().findWindowById(id)) {
             if (w->rect.w <= 0 || w->rect.h <= 0) continue;
             ClosingCardAnim anim;
             anim.card = *w;
@@ -30,7 +30,7 @@ void InputController::startClosingAnim(const std::vector<uint64_t>& ids, const N
 // Проверяет, есть ли среди закрываемых карточек окно, уже пропавшее из Niri.
 bool InputController::hasPendingClosingFade(const NiriIpc& niri) const {
     for (const auto& [id, anim] : closing_cards_) {
-        if (anim.gone_from_niri || niri.findWindowById(id) == nullptr) return true;
+        if (anim.gone_from_niri || niri.store().findWindowById(id) == nullptr) return true;
     }
     return false;
 }
@@ -70,7 +70,7 @@ bool InputController::stepAnimations(double dt, NiriIpc& niri, const MapLayout& 
 
     // 3. Hover-подсветка карточек и слота "+ New"
     const double hover_factor = 1.0 - std::exp(-22.0 * dt);
-    for (auto& w : niri.windowsMut()) {
+    for (auto& w : niri.store().windowsMut()) {
         double target = w.is_hovered ? 1.0 : 0.0;
         if (std::abs(target - w.hover_t) > 0.005) {
             w.hover_t += (target - w.hover_t) * hover_factor;
@@ -139,7 +139,7 @@ bool InputController::stepAnimations(double dt, NiriIpc& niri, const MapLayout& 
     constexpr double kFadeDuration = 0.18;
     for (auto it = closing_cards_.begin(); it != closing_cards_.end(); ) {
         auto& anim = it->second;
-        if (const WindowCard* live = niri.findWindowById(it->first)) {
+        if (const WindowCard* live = niri.store().findWindowById(it->first)) {
             if (live->rect.w > 0 && live->rect.h > 0) anim.card.rect = live->rect;
         } else {
             anim.gone_from_niri = true;

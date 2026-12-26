@@ -370,18 +370,18 @@ void WaylandApp::show(bool pinned) {
     open_progress_ = 0.0;
     overlay_animating_ = true;
     last_input_scrim_y_ = -1;
-    niri_.refreshFrozenStates();
+    niri_.store().refreshFrozenStates();
     // Сбрасываем старые смещения перед первым rebuild(), чтобы не тащить скролл с прошлого открытия.
     std::unordered_map<uint64_t, int> empty_col_scroll;
     layout_.rebuild(
-        niri_.workspaces(), niri_.windowsMut(), cfg_, width_, height_, 0.0,
+        niri_.store().workspaces(), niri_.store().windowsMut(), cfg_, width_, height_, 0.0,
         view_left_cache_, empty_col_scroll);
     // Сразу пересчитываем активную строку и ставим скролл на неё
-    input_.reset(layout_, niri_.activeWindowId(), layout_.maxScrollRow(cfg_));
+    input_.reset(layout_, niri_.store().activeWindowId(), layout_.maxScrollRow(cfg_));
     prev_spacer_x_.clear();
     // Чистим кэш позиций камер от уже закрытых рабочих столов.
     for (auto it = view_left_cache_.begin(); it != view_left_cache_.end(); ) {
-        if (!niri_.findWorkspaceById(it->first)) it = view_left_cache_.erase(it);
+        if (!niri_.store().findWorkspaceById(it->first)) it = view_left_cache_.erase(it);
         else ++it;
     }
     has_anim_time_ = false;
@@ -463,7 +463,7 @@ void WaylandApp::redrawIfNeeded() {
     if (!visible_ || !dirty_ || !overlay_configured_ || !overlay_surface_) return;
     // Актуализируем геометрию до acquireOverlayBuffer(), чтобы hit-test оставался валидным даже если оба SHM-буфера заняты.
     layout_.rebuild(
-        niri_.workspaces(), niri_.windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
+        niri_.store().workspaces(), niri_.store().windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
         view_left_cache_, input_.colScrollMap(), &input_.rowSlidePx());
 
     ShmBuffer* buf = acquireOverlayBuffer(width_, height_);
@@ -497,7 +497,7 @@ void WaylandApp::redrawIfNeeded() {
     }
     if (seeded_slide) {
         layout_.rebuild(
-            niri_.workspaces(), niri_.windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
+            niri_.store().workspaces(), niri_.store().windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
             view_left_cache_, input_.colScrollMap(), &input_.rowSlidePx());
     }
 
@@ -518,7 +518,7 @@ void WaylandApp::redrawIfNeeded() {
         &input_.radialMenu(),
         &input_.listMenu(),
     };
-    renderer_.render(cr, layout_, niri_.windows(), view, cfg_);
+    renderer_.render(cr, layout_, niri_.store().windows(), view, cfg_);
     cairo_destroy(cr);
 
     buf->busy = true;

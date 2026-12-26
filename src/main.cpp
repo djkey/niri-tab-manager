@@ -54,8 +54,9 @@ int main(int argc, char** argv) {
     tabmgr::Config cfg;
     cfg.load();
 
-    tabmgr::NiriIpc niri;
-    niri.applyAppOverrides(cfg.apps);
+    tabmgr::WindowStore store;
+    tabmgr::NiriIpc niri(store);
+    store.applyAppOverrides(cfg.apps);
     if (!niri.connect()) {
         std::cerr << "[main] Warning: initial Niri IPC connection failed\n";
     }
@@ -79,7 +80,7 @@ int main(int argc, char** argv) {
     }
 
     // Прогреваем кэш иконок, fontconfig/Pango и SVG-маски, чтобы первый показ карты был мгновенным.
-    icons.warmup(niri.windows(), 64);
+    icons.warmup(store.windows(), 64);
     renderer.warmup(cfg);
 
     auto handleCtl = [&](const std::string& cmd) -> std::string {
@@ -102,7 +103,7 @@ int main(int argc, char** argv) {
         auto applyReloaded = [&](tabmgr::Config fresh) {
             tabmgr::Config prev = cfg;
             cfg = std::move(fresh);
-            niri.applyAppOverrides(cfg.apps);
+            store.applyAppOverrides(cfg.apps);
             icons.setIconPack(cfg.general.icon_pack);
             wayland.applyConfigChanges(prev);
         };
@@ -121,8 +122,8 @@ int main(int argc, char** argv) {
         if (cmd == "status") {
             return std::string("{\"visible\":") + (wayland.isVisible() ? "true" : "false") +
                    ",\"pinned\":" + (wayland.isPinned() ? "true" : "false") +
-                   ",\"windows\":" + std::to_string(niri.windows().size()) +
-                   ",\"workspaces\":" + std::to_string(niri.workspaces().size()) + "}";
+                   ",\"windows\":" + std::to_string(store.windows().size()) +
+                   ",\"workspaces\":" + std::to_string(store.workspaces().size()) + "}";
         }
         return "err: unknown command";
     };

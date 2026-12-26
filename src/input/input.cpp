@@ -40,14 +40,14 @@ void InputController::syncSelectionFlags(const MapLayout&, NiriIpc& niri) const 
     if (drag_.is_dragging) {
         for (uint64_t id : drag_.moving_ids) preview.insert(id);
     } else if ((mods_.app_select || mods_.row_select) && hovered_card_id_ != 0) {
-        if (const WindowCard* hovered = niri.findWindowById(hovered_card_id_)) {
+        if (const WindowCard* hovered = niri.store().findWindowById(hovered_card_id_)) {
             for (uint64_t id : resolveTargetWindows(hovered, mods_, niri)) {
                 preview.insert(id);
             }
         }
     }
 
-    for (auto& w : niri.windowsMut()) {
+    for (auto& w : niri.store().windowsMut()) {
         w.is_selected = (preview.count(w.id) > 0);
     }
 }
@@ -61,7 +61,7 @@ std::vector<uint64_t> InputController::resolveTargetWindows(
     if (!card) return result;
 
     if (mods.app_select || mods.row_select) {
-        for (const auto& w : niri.windows()) {
+        for (const auto& w : niri.store().windows()) {
             bool match_app = !mods.app_select || (w.app_id == card->app_id);
             bool match_row = !mods.row_select || (w.workspace_id == card->workspace_id);
             if (match_app && match_row) {
@@ -151,7 +151,7 @@ InputResult InputController::onPointerMotion(double x, double y, MapLayout& layo
     bool new_ws_hover = (layout.hitTestNewWsRow(ix, iy) != nullptr);
 
     if (new_hover_id != hovered_card_id_ || new_ws_hover != new_ws_hovered_) {
-        for (auto& w : niri.windowsMut()) {
+        for (auto& w : niri.store().windowsMut()) {
             w.is_hovered = (w.id == new_hover_id);
         }
         hovered_card_id_ = new_hover_id;
@@ -220,20 +220,20 @@ void InputController::applyMenuResult(
         std::vector<int32_t> pids;
         bool any_frozen = false;
         for (uint64_t id : ids) {
-            if (const WindowCard* w = niri.findWindowById(id)) {
+            if (const WindowCard* w = niri.store().findWindowById(id)) {
                 if (w->effectiveFrozen()) any_frozen = true;
                 if (w->pid > 0) pids.push_back(w->pid);
             }
         }
         process_control::setFrozen(pids, !any_frozen);
-        niri.refreshFrozenStates();
+        niri.store().refreshFrozenStates();
         return;
     }
 
     if (act == MenuAction::HardKill) {
         std::vector<int32_t> pids;
         for (uint64_t id : ids) {
-            if (const WindowCard* w = niri.findWindowById(id)) {
+            if (const WindowCard* w = niri.store().findWindowById(id)) {
                 if (w->pid > 0) pids.push_back(w->pid);
             }
         }
@@ -276,7 +276,7 @@ void InputController::applyMenuResult(
     if (act == MenuAction::ApplyColor && rr.color.has_value()) {
         bool saved_any = false;
         for (uint64_t id : ids) {
-            for (auto& w : niri.windowsMut()) {
+            for (auto& w : niri.store().windowsMut()) {
                 if (w.id != id) continue;
                 if (w.app && apply_to_app) {
                     w.app->custom_color = rr.color;
@@ -288,14 +288,14 @@ void InputController::applyMenuResult(
                 break;
             }
         }
-        if (saved_any) niri.saveAppColors();
+        if (saved_any) niri.store().saveAppColors();
         return;
     }
 
     if (act == MenuAction::ResetColor) {
         bool saved_any = false;
         for (uint64_t id : ids) {
-            for (auto& w : niri.windowsMut()) {
+            for (auto& w : niri.store().windowsMut()) {
                 if (w.id != id) continue;
                 w.custom_color.reset();
                 if (w.app && apply_to_app) {
@@ -305,7 +305,7 @@ void InputController::applyMenuResult(
                 break;
             }
         }
-        if (saved_any) niri.saveAppColors();
+        if (saved_any) niri.store().saveAppColors();
         return;
     }
 }
@@ -324,7 +324,7 @@ InputResult InputController::handleMiddleClick(int ix, int iy, const Modifiers& 
         res.dirty = true;
     }
     if (uint64_t hit_id = layout.hitTestCard(ix, iy)) {
-        const WindowCard* card = niri.findWindowById(hit_id);
+        const WindowCard* card = niri.store().findWindowById(hit_id);
         if (!card) return res;
         auto targets = resolveTargetWindows(card, mods, niri);
         startClosingAnim(targets, niri);
@@ -344,7 +344,7 @@ InputResult InputController::handleRightButton(
     InputResult res;
     if (pressed) {
         if (uint64_t hit_id = layout.hitTestCard(ix, iy)) {
-            const WindowCard* card = niri.findWindowById(hit_id);
+            const WindowCard* card = niri.store().findWindowById(hit_id);
             if (!card) return res;
             drag_ = {};
             drop_target_ = {};
@@ -352,14 +352,14 @@ InputResult InputController::handleRightButton(
             MenuContext ctx;
             ctx.is_group = (targets.size() > 1);
             for (uint64_t id : targets) {
-                if (const WindowCard* w = niri.findWindowById(id)) {
+                if (const WindowCard* w = niri.store().findWindowById(id)) {
                     if (w->effectiveFrozen()) ctx.any_frozen = true;
                     if (w->is_floating) ctx.any_floating = true;
                 }
             }
             ctx.apply_to_app = (targets.size() == 1 && !mods.row_select) || mods.app_select;
             if (targets.size() == 1) {
-                if (const WindowCard* w = niri.findWindowById(targets.front())) {
+                if (const WindowCard* w = niri.store().findWindowById(targets.front())) {
                     ctx.is_fullscreen = w->is_fullscreen;
                 }
             }
@@ -431,7 +431,7 @@ InputResult InputController::handleLeftButton(
             res.dirty = true;
         }
         if (uint64_t hit_id = layout.hitTestCard(ix, iy)) {
-            const WindowCard* card = niri.findWindowById(hit_id);
+            const WindowCard* card = niri.store().findWindowById(hit_id);
             if (!card) return res;
             drag_.active_press = true;
             drag_.is_dragging = false;
@@ -456,7 +456,7 @@ InputResult InputController::handleLeftButton(
                 }
             }
             drop_target_ = {};
-            if (initial_active_win_id_ == 0) initial_active_win_id_ = niri.activeWindowId();
+            if (initial_active_win_id_ == 0) initial_active_win_id_ = niri.store().activeWindowId();
             return res;
         }
         if (const WorkspaceRow* new_row = layout.hitTestNewWsRow(ix, iy)) {
@@ -484,16 +484,16 @@ InputResult InputController::handleLeftButton(
                 if (i > 0) {
                     niri.refreshSnapshot();
                     layout.rows.clear();
-                    if (const WindowCard* first_moved = niri.findWindowById(ids[0])) {
-                        if (const WorkspaceInfo* real_ws = niri.findWorkspaceById(first_moved->workspace_id)) {
+                    if (const WindowCard* first_moved = niri.store().findWindowById(ids[0])) {
+                        if (const WorkspaceInfo* real_ws = niri.store().findWorkspaceById(first_moved->workspace_id)) {
                             target_ws_idx = real_ws->idx;
                         }
                     }
                 }
-                const WindowCard* w = niri.findWindowById(id);
+                const WindowCard* w = niri.store().findWindowById(id);
                 if (!w) continue;
                 bool was_floating = w->is_floating;
-                const WorkspaceInfo* cur_ws = niri.findWorkspaceById(w->workspace_id);
+                const WorkspaceInfo* cur_ws = niri.store().findWorkspaceById(w->workspace_id);
                 if (!cur_ws || cur_ws->idx != target_ws_idx) {
                     niri.moveWindowToWorkspace(id, target_ws_idx, false);
                 }
@@ -519,7 +519,7 @@ InputResult InputController::handleLeftButton(
             // чтобы moveWindowToWorkspaceAndColumn() увидел актуальный is_floating == false.
             bool unfloated_any = false;
             for (uint64_t id : ids) {
-                if (const WindowCard* w = niri.findWindowById(id)) {
+                if (const WindowCard* w = niri.store().findWindowById(id)) {
                     if (w->is_floating) {
                         niri.toggleWindowFloating(id);
                         unfloated_any = true;
@@ -541,8 +541,8 @@ InputResult InputController::handleLeftButton(
                     niri.refreshSnapshot();
                     // Сбрасываем старые строки раскладки перед обновлением цели следующего переноса.
                     layout.rows.clear();
-                    if (const WindowCard* first_moved = niri.findWindowById(ids[0])) {
-                        if (const WorkspaceInfo* real_ws = niri.findWorkspaceById(first_moved->workspace_id)) {
+                    if (const WindowCard* first_moved = niri.store().findWindowById(ids[0])) {
+                        if (const WorkspaceInfo* real_ws = niri.store().findWorkspaceById(first_moved->workspace_id)) {
                             target_ws_idx = real_ws->idx;
                         }
                     }
@@ -581,7 +581,7 @@ InputResult InputController::handleLeftButton(
     drop_target_ = {};
 
     if (mods.multi_select) {
-        if (const WindowCard* card = niri.findWindowById(clicked_id)) {
+        if (const WindowCard* card = niri.store().findWindowById(clicked_id)) {
             Modifiers grp_mods{mods.app_select, mods.row_select, false};
             auto group = resolveTargetWindows(card, grp_mods, niri);
             bool all_selected = !group.empty();
@@ -598,7 +598,7 @@ InputResult InputController::handleLeftButton(
         }
     }
 
-    if (const WindowCard* card = niri.findWindowById(clicked_id)) {
+    if (const WindowCard* card = niri.store().findWindowById(clicked_id)) {
         col_scroll_map_.erase(card->workspace_id);
     }
     niri.focusWindow(clicked_id);
@@ -713,7 +713,7 @@ InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& lay
 
     if (keysym == XKB_KEY_Left || keysym == XKB_KEY_Right || keysym == XKB_KEY_Tab) {
         if (isAnyMenuOpen()) return res;
-        uint64_t active_id = niri.activeWindowId();
+        uint64_t active_id = niri.store().activeWindowId();
         for (const auto& row : layout.rows) {
             if (row.is_new_ws_row || (row.cards.empty() && row.float_cards.empty())) continue;
             std::vector<uint64_t> row_ids;
@@ -730,7 +730,7 @@ InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& lay
                         ? ((i == 0) ? (row_ids.size() - 1) : (i - 1))
                         : ((i + 1) % row_ids.size());
                     uint64_t next_id = row_ids[next_i];
-                    if (const WindowCard* next_card = niri.findWindowById(next_id)) {
+                    if (const WindowCard* next_card = niri.store().findWindowById(next_id)) {
                         col_scroll_map_.erase(next_card->workspace_id);
                     }
                     niri.focusWindow(next_id);

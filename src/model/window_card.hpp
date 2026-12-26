@@ -53,7 +53,7 @@ public:
     int window_h = 0;
     uint64_t focus_timestamp_ns = 0;
 
-    // Ссылка на общий объект программы (1:N). Может быть nullptr до привязки в NiriIpc.
+    // Ссылка на общий объект программы (1:N). Может быть nullptr до привязки в WindowStore.
     AppInfo* app = nullptr;
 
     // Локальные переопределения окна (приоритет выше, чем у AppInfo).
