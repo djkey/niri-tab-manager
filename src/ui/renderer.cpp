@@ -103,21 +103,53 @@ void Renderer::render(
             drawNewWsSlot(cr, row, layout, cfg, ht);
             continue;
         }
-        for (const auto& rc : row.cards) {
-            if (rc.card_id == 0) continue;
-            // Закрывающиеся карточки рисуем ниже отдельно — с наклоном и исчезновением.
-            if (closing.count(rc.card_id) > 0) continue;
-            const WindowCard* card = nullptr;
-            for (const auto& w : windows) {
-                if (w.id == rc.card_id) { card = &w; break; }
+        auto drawRowCards = [&](const std::vector<RowCard>& list) {
+            for (const auto& rc : list) {
+                if (rc.card_id == 0) continue;
+                // Закрывающиеся карточки рисуем ниже отдельно — с наклоном и исчезновением.
+                if (closing.count(rc.card_id) > 0) continue;
+                const WindowCard* card = nullptr;
+                for (const auto& w : windows) {
+                    if (w.id == rc.card_id) { card = &w; break; }
+                }
+                if (!card) continue;
+                bool is_placeholder = drag.is_dragging &&
+                    std::find(drag.moving_ids.begin(), drag.moving_ids.end(), card->id) != drag.moving_ids.end();
+                drawCard(
+                    cr, *card,
+                    card->rect.x, card->rect.y, card->rect.w, card->rect.h,
+                    row.opacity, false, is_placeholder, cfg);
             }
-            if (!card) continue;
-            bool is_placeholder = drag.is_dragging &&
-                std::find(drag.moving_ids.begin(), drag.moving_ids.end(), card->id) != drag.moving_ids.end();
-            drawCard(
-                cr, *card,
-                card->rect.x, card->rect.y, card->rect.w, card->rect.h,
-                row.opacity, false, is_placeholder, cfg);
+        };
+
+        // Тайловые карточки клипуем слева от разделителя плавающей зоны, чтобы не перекрывать карусель справа.
+        if (layout.has_floating) {
+            cairo_save(cr);
+            cairo_rectangle(cr, 0, layout.scroll_area_y, layout.float_divider_x, layout.scroll_area_h);
+            cairo_clip(cr);
+        }
+        drawRowCards(row.cards);
+        if (layout.has_floating) cairo_restore(cr);
+
+        // Плавающие карточки в отдельной правой карусели строки (квадратные), клипуем в пределах | float, float, ... |.
+        if (layout.has_floating && !row.float_cards.empty()) {
+            cairo_save(cr);
+            cairo_rectangle(cr, layout.float_zone_x, layout.scroll_area_y, layout.float_zone_w, layout.scroll_area_h);
+            cairo_clip(cr);
+            drawRowCards(row.float_cards);
+            cairo_restore(cr);
+        }
+
+        // Подсветка целевой зоны при перетаскивании окна в правую зону плавающих окон.
+        if (drag.is_dragging && drag.float_target_ws_idx == row.ws_idx) {
+            cairo_save(cr);
+            const double dashes[] = {5.0, 4.0};
+            cairo_set_dash(cr, dashes, 2, 0.0);
+            cairo_set_line_width(cr, cfg.layout.scaled().border_width + 0.5);
+            setColor(cr, cfg.theme.active_border, 0.9 * row.opacity);
+            roundedRectPath(cr, row.float_x, row.y, layout.float_zone_w, row.height, cfg.layout.scaled().card_radius);
+            cairo_stroke(cr);
+            cairo_restore(cr);
         }
     }
 
@@ -133,6 +165,23 @@ void Renderer::render(
         cairo_translate(cr, anim.card.rect.x, anim.card.rect.y + drop_y);
         cairo_rotate(cr, angle);
         drawCard(cr, anim.card, 0, 0, anim.card.rect.w, anim.card.rect.h, alpha, false, false, cfg);
+        cairo_restore(cr);
+    }
+
+    // Вертикальные пунктирные границы зоны плавающих окон: | float, float, ... |
+    // Показываются только когда реально есть хотя бы одно плавающее окно.
+    if (layout.has_floating) {
+        cairo_save(cr);
+        const double dashes[] = {6.0, 5.0};
+        cairo_set_dash(cr, dashes, 2, 0.0);
+        cairo_set_line_width(cr, std::max(1.0, static_cast<double>(cfg.layout.scaled().border_width)));
+        setColor(cr, cfg.theme.viewport_border, 0.55);
+        cairo_move_to(cr, layout.float_divider_x + 0.5, layout.scroll_area_y);
+        cairo_line_to(cr, layout.float_divider_x + 0.5, layout.scroll_area_y + layout.scroll_area_h);
+        const double right_x = layout.float_zone_x + layout.float_zone_w + 0.5;
+        cairo_move_to(cr, right_x, layout.scroll_area_y);
+        cairo_line_to(cr, right_x, layout.scroll_area_y + layout.scroll_area_h);
+        cairo_stroke(cr);
         cairo_restore(cr);
     }
 

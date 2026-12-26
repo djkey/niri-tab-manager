@@ -15,11 +15,11 @@ struct CardBound {
     int width = 0;
 };
 
-// Фильтрует только тайловые окна (col > 0) и сортирует их по колонке и строке в ленте Niri.
+// Фильтрует только тайловые окна (!is_floating && col > 0) и сортирует их по колонке и строке в ленте Niri.
 std::vector<WindowCard*> sortTiled(const std::vector<WindowCard*>& wins) {
     std::vector<WindowCard*> tiled;
     for (WindowCard* w : wins) {
-        if (w->col > 0) tiled.push_back(w);
+        if (!w->is_floating && w->col > 0) tiled.push_back(w);
     }
     std::sort(tiled.begin(), tiled.end(), [](const WindowCard* a, const WindowCard* b) {
         if (a->col != b->col) return a->col < b->col;
@@ -122,18 +122,25 @@ WorkspaceRow buildWorkspaceRow(
         });
     }
 
-    std::vector<RowCard> floating_cards;
+    std::vector<WindowCard*> float_wins;
     for (WindowCard* w : ws_windows) {
-        if (w->col <= 0) {
-            floating_cards.push_back({
-                w->id,
-                w->computeCardWidth(monitor_width, cfg.scale_k, cfg.min_card_width),
-                static_cast<int>(all_tiled_cards.size() + floating_cards.size() + 1),
-                false,
-                w->col,
-                {},
-            });
-        }
+        if (w->is_floating || w->col <= 0) float_wins.push_back(w);
+    }
+    std::sort(float_wins.begin(), float_wins.end(), [](const WindowCard* a, const WindowCard* b) {
+        return a->id < b->id;
+    });
+
+    std::vector<RowCard> floating_cards;
+    floating_cards.reserve(float_wins.size());
+    for (size_t i = 0; i < float_wins.size(); ++i) {
+        floating_cards.push_back({
+            float_wins[i]->id,
+            cfg.row_height, // Стандартный квадратный размер (row_height x row_height)
+            static_cast<int>(i + 1),
+            false,
+            0,
+            {},
+        });
     }
 
     int total_tiled_w = 0;
@@ -240,7 +247,7 @@ WorkspaceRow buildWorkspaceRow(
     }
 
     row.cards = std::move(sliced_tiled);
-    for (auto& fc : floating_cards) row.cards.push_back(fc);
+    row.float_cards = std::move(floating_cards);
 
     int total_sliced_w = 0;
     for (size_t i = 0; i < row.cards.size(); ++i) {
@@ -264,7 +271,7 @@ std::vector<uint64_t> computeViewportRestoreSequence(
     int viewport_w = static_cast<int>(std::lround(monitor_width * cfg.scale_k));
     std::vector<const WindowCard*> tiled;
     for (const auto& w : all_windows) {
-        if (w.workspace_id == ws_id && w.col > 0) {
+        if (w.workspace_id == ws_id && !w.is_floating && w.col > 0) {
             tiled.push_back(&w);
         }
     }

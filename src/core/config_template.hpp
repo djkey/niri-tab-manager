@@ -176,7 +176,7 @@ inline void writeConfigTemplate(std::ostream& out, const Config& cfg) {
         << "# Доступные команды:\n"
         << "# - freeze    : заморозить / разморозить процесс (SIGSTOP/SIGCONT)\n"
         << "# - color     : цвет карточки (подменю)\n"
-        << "# - size      : ширина колонки / fullscreen (подменю)\n"
+        << "# - size      : ширина колонки / fullscreen (для float — 8 позиций + центр)\n"
         << "# - float     : переключить плавающий режим окна\n"
         << "# - hard_kill : жёсткое завершение процесса (SIGKILL)\n";
     if (cfg.menu.items.empty()) {

@@ -3,6 +3,7 @@
 
 #include "core/paths.hpp"
 
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>

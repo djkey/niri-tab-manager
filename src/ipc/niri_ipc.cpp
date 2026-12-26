@@ -591,6 +591,18 @@ bool NiriIpc::setWindowWidthProportion(uint64_t id, double proportion) {
     return ok;
 }
 
+// Задаёт точные размер и позицию плавающего окна в пикселях экрана.
+bool NiriIpc::setFloatingWindowGeometry(uint64_t id, int x, int y, int w, int h) {
+    bool ok1 = sendAction({{"SetWindowWidth", {{"id", id}, {"change", {{"SetFixed", std::max(1, w)}}}}}});
+    bool ok2 = sendAction({{"SetWindowHeight", {{"id", id}, {"change", {{"SetFixed", std::max(1, h)}}}}}});
+    bool ok3 = sendAction({{"MoveFloatingWindow", {
+        {"id", id},
+        {"x", {{"SetFixed", static_cast<double>(x)}}},
+        {"y", {{"SetFixed", static_cast<double>(y)}}},
+    }}});
+    return ok1 && ok2 && ok3;
+}
+
 // Переносит окно на другой рабочий стол по индексу (с флагом переключения фокуса).
 bool NiriIpc::moveWindowToWorkspace(uint64_t win_id, int target_ws_idx, bool focus) {
     return sendAction({
@@ -639,7 +651,7 @@ void NiriIpc::moveWindowToWorkspaceAndColumn(
     bool shared_col = false;
     if (is_same_ws && current_win->col > 0) {
         for (const auto& w : windows_) {
-            if (w.id != win_id && w.workspace_id == current_win->workspace_id && w.col == current_win->col) {
+            if (w.id != win_id && w.workspace_id == current_win->workspace_id && !w.is_floating && w.col == current_win->col) {
                 shared_col = true;
                 break;
             }
@@ -649,7 +661,7 @@ void NiriIpc::moveWindowToWorkspaceAndColumn(
     int target_tiled_count = 0;
     if (target_ws) {
         for (const auto& w : windows_) {
-            if (w.workspace_id == target_ws->id && w.col > 0) ++target_tiled_count;
+            if (w.workspace_id == target_ws->id && !w.is_floating && w.col > 0) ++target_tiled_count;
         }
     }
     // В Niri MoveWindowToWorkspace вставляет окно справа от активной колонки целевого стола,

@@ -135,7 +135,13 @@ InputResult InputController::onPointerMotion(double x, double y, MapLayout& layo
             res.dirty = true;
         }
         if (drag_.is_dragging) {
-            drop_target_ = layout.computeDropTarget(ix, iy, drag_.source_ws_idx, drag_.orig_slot_idx, cfg.layout);
+            if (const WorkspaceRow* fz = layout.hitTestFloatZone(ix, iy)) {
+                drag_.float_target_ws_idx = fz->ws_idx;
+                drop_target_ = {};
+            } else {
+                drag_.float_target_ws_idx = 0;
+                drop_target_ = layout.computeDropTarget(ix, iy, drag_.source_ws_idx, drag_.orig_slot_idx, cfg.layout);
+            }
             res.dirty = true;
         }
         return res;
@@ -177,7 +183,8 @@ int InputController::computeTargetColIndex(
     bool is_same_ws = (target_row->ws_idx == drag_.source_ws_idx);
     int moved_col = drag_.ghost_card ? drag_.ghost_card->col : 0;
 
-    int insert_slot = (is_same_ws && dt.slot > drag_.orig_slot_idx) ? (dt.slot - 1) : dt.slot;
+    int insert_slot = (is_same_ws && drag_.orig_slot_idx >= 0 && dt.slot > drag_.orig_slot_idx)
+        ? (dt.slot - 1) : dt.slot;
 
     std::vector<const RowCard*> others;
     for (const auto& rc : target_row->cards) {
@@ -189,7 +196,7 @@ int InputController::computeTargetColIndex(
     }
     if (insert_slot >= static_cast<int>(others.size())) {
         int last_col = others.back()->col > 0 ? others.back()->col : static_cast<int>(others.size());
-        return is_same_ws ? last_col : (last_col + 1);
+        return (is_same_ws && drag_.orig_slot_idx >= 0) ? last_col : (last_col + 1);
     }
     int right_col = others[insert_slot]->col > 0 ? others[insert_slot]->col : (insert_slot + 1);
     if (is_same_ws && moved_col > 0 && moved_col < right_col) {
@@ -203,7 +210,9 @@ void InputController::applyMenuResult(
     const MenuResult& rr,
     const std::vector<uint64_t>& ids,
     bool apply_to_app,
-    NiriIpc& niri) {
+    NiriIpc& niri,
+    int monitor_w,
+    int monitor_h) {
     MenuAction act = rr.action;
     if (act == MenuAction::None || ids.empty()) return;
 
@@ -247,6 +256,20 @@ void InputController::applyMenuResult(
 
     if (act == MenuAction::ApplyWidth && ids.size() == 1) {
         niri.setWindowWidthProportion(ids.front(), rr.width_proportion);
+        return;
+    }
+
+    if (act == MenuAction::ApplyFloatLayout && ids.size() == 1) {
+        constexpr double kMargin = 16.0;
+        const double mw = (monitor_w > 0) ? static_cast<double>(monitor_w) : 1920.0;
+        const double mh = (monitor_h > 0) ? static_cast<double>(monitor_h) : 1080.0;
+        const FloatSnapRect r = computeFloatSnapRect(rr.float_snap, 0.0, 0.0, mw, mh, kMargin);
+        niri.setFloatingWindowGeometry(
+            ids.front(),
+            static_cast<int>(std::lround(r.x)),
+            static_cast<int>(std::lround(r.y)),
+            static_cast<int>(std::lround(r.w)),
+            static_cast<int>(std::lround(r.h)));
         return;
     }
 
@@ -369,7 +392,7 @@ InputResult InputController::handleRightButton(
         auto targets = radial_menu_.targetWindowIds();
         bool apply_to_app = radial_menu_.applyToApp();
         MenuResult rr = radial_menu_.closeAndTakeResult();
-        applyMenuResult(rr, targets, apply_to_app, niri);
+        applyMenuResult(rr, targets, apply_to_app, niri, layout.monitor_w, layout.monitor_h);
         if (rr.action != MenuAction::None && !mods.multi_select && !multi_selected_.empty()) {
             multi_selected_.clear();
             syncSelectionFlags(layout, niri);
@@ -393,7 +416,7 @@ InputResult InputController::handleLeftButton(
                 bool apply_to_app = false;
                 if (list_menu_.handleClick(rr, targets, apply_to_app)) {
                     if (rr.action != MenuAction::None) {
-                        applyMenuResult(rr, targets, apply_to_app, niri);
+                        applyMenuResult(rr, targets, apply_to_app, niri, layout.monitor_w, layout.monitor_h);
                         if (!mods.multi_select && !multi_selected_.empty()) {
                             multi_selected_.clear();
                             syncSelectionFlags(layout, niri);
@@ -412,10 +435,11 @@ InputResult InputController::handleLeftButton(
             if (!card) return res;
             drag_.active_press = true;
             drag_.is_dragging = false;
+            drag_.float_target_ws_idx = 0;
             drag_.source_card_id = card->id;
             drag_.ghost_card = *card;
             drag_.source_ws_idx = card->ws_idx;
-            drag_.orig_slot_idx = card->slot_idx;
+            drag_.orig_slot_idx = (card->is_floating || card->col <= 0) ? -1 : card->slot_idx;
             drag_.ghost_w = card->rect.w;
             drag_.ghost_h = card->rect.h;
             drag_.press_x = cursor_x_;
@@ -452,10 +476,60 @@ InputResult InputController::handleLeftButton(
     if (!drag_.active_press) return res;
 
     if (drag_.is_dragging) {
+        if (drag_.float_target_ws_idx > 0 && !drag_.moving_ids.empty()) {
+            int target_ws_idx = drag_.float_target_ws_idx;
+            const auto& ids = drag_.moving_ids;
+            for (size_t i = 0; i < ids.size(); ++i) {
+                uint64_t id = ids[i];
+                if (i > 0) {
+                    niri.refreshSnapshot();
+                    layout.rows.clear();
+                    if (const WindowCard* first_moved = niri.findWindowById(ids[0])) {
+                        if (const WorkspaceInfo* real_ws = niri.findWorkspaceById(first_moved->workspace_id)) {
+                            target_ws_idx = real_ws->idx;
+                        }
+                    }
+                }
+                const WindowCard* w = niri.findWindowById(id);
+                if (!w) continue;
+                bool was_floating = w->is_floating;
+                const WorkspaceInfo* cur_ws = niri.findWorkspaceById(w->workspace_id);
+                if (!cur_ws || cur_ws->idx != target_ws_idx) {
+                    niri.moveWindowToWorkspace(id, target_ws_idx, false);
+                }
+                if (!was_floating) {
+                    niri.toggleWindowFloating(id);
+                }
+            }
+            drag_ = {};
+            drop_target_ = {};
+            if (!mods.multi_select && !multi_selected_.empty()) {
+                multi_selected_.clear();
+                syncSelectionFlags(layout, niri);
+            }
+            res.dirty = true;
+            return res;
+        }
         if (drop_target_.valid && !drag_.moving_ids.empty()) {
             int target_ws_idx = drop_target_.target_ws_idx;
             int col_idx = computeTargetColIndex(layout, drop_target_, drag_.source_card_id);
             const auto& ids = drag_.moving_ids;
+
+            // Если перетаскиваем плавающее окно обратно в левую тайловую область — снимаем float и обновляем снимок,
+            // чтобы moveWindowToWorkspaceAndColumn() увидел актуальный is_floating == false.
+            bool unfloated_any = false;
+            for (uint64_t id : ids) {
+                if (const WindowCard* w = niri.findWindowById(id)) {
+                    if (w->is_floating) {
+                        niri.toggleWindowFloating(id);
+                        unfloated_any = true;
+                    }
+                }
+            }
+            if (unfloated_any) {
+                niri.refreshSnapshot();
+                layout.rows.clear();
+            }
 
             niri.moveWindowToWorkspaceAndColumn(
                 ids[0], target_ws_idx, col_idx,
@@ -641,22 +715,26 @@ InputResult InputController::onKey(uint32_t keysym, bool pressed, MapLayout& lay
         if (isAnyMenuOpen()) return res;
         uint64_t active_id = niri.activeWindowId();
         for (const auto& row : layout.rows) {
-            if (row.is_new_ws_row || row.cards.empty()) continue;
-            for (size_t i = 0; i < row.cards.size(); ++i) {
-                if (row.cards[i].card_id == active_id) {
-                    size_t next_i = i;
-                    if (keysym == XKB_KEY_Left) {
-                        next_i = (i == 0) ? (row.cards.size() - 1) : (i - 1);
-                    } else {
-                        next_i = (i + 1) % row.cards.size();
+            if (row.is_new_ws_row || (row.cards.empty() && row.float_cards.empty())) continue;
+            std::vector<uint64_t> row_ids;
+            row_ids.reserve(row.cards.size() + row.float_cards.size());
+            for (const auto& rc : row.cards) {
+                if (rc.card_id != 0) row_ids.push_back(rc.card_id);
+            }
+            for (const auto& rc : row.float_cards) {
+                if (rc.card_id != 0) row_ids.push_back(rc.card_id);
+            }
+            for (size_t i = 0; i < row_ids.size(); ++i) {
+                if (row_ids[i] == active_id) {
+                    size_t next_i = (keysym == XKB_KEY_Left)
+                        ? ((i == 0) ? (row_ids.size() - 1) : (i - 1))
+                        : ((i + 1) % row_ids.size());
+                    uint64_t next_id = row_ids[next_i];
+                    if (const WindowCard* next_card = niri.findWindowById(next_id)) {
+                        col_scroll_map_.erase(next_card->workspace_id);
                     }
-                    if (row.cards[next_i].card_id != 0) {
-                        if (const WindowCard* next_card = niri.findWindowById(row.cards[next_i].card_id)) {
-                            col_scroll_map_.erase(next_card->workspace_id);
-                        }
-                        niri.focusWindow(row.cards[next_i].card_id);
-                        res.dirty = true;
-                    }
+                    niri.focusWindow(next_id);
+                    res.dirty = true;
                     return res;
                 }
             }

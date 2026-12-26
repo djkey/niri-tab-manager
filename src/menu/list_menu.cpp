@@ -19,6 +19,7 @@ void ListMenu::open(
     open_progress_ = 0.0;
     apply_to_app_ = ctx.apply_to_app;
     is_fullscreen_ = ctx.is_fullscreen;
+    is_floating_single_ = (ctx.any_floating && !ctx.is_group);
     target_ids_ = std::move(targets);
 
     auto built = buildRootMenuItems(ctx, menu_items);
@@ -54,15 +55,27 @@ void ListMenu::openSubmenu(int parent_idx, int monitor_w, int monitor_h) {
             {MenuAction::ApplyColor, "Purple", true, false, false, Color::hex("#8e24aa"), 1.0},
             {MenuAction::ApplyColor, "Pink", true, false, false, Color::hex("#d81b60"), 1.0},
         };
+    } else if (parent.action == MenuAction::Size && is_floating_single_) {
+        sub_items_ = {
+            {MenuAction::ApplyFloatLayout, "Full",         true, false, false, std::nullopt, 1.0, FloatSnap::CenterFull},
+            {MenuAction::ApplyFloatLayout, "Top",          true, false, false, std::nullopt, 1.0, FloatSnap::Top},
+            {MenuAction::ApplyFloatLayout, "Bottom",       true, false, false, std::nullopt, 1.0, FloatSnap::Bottom},
+            {MenuAction::ApplyFloatLayout, "Left",         true, false, false, std::nullopt, 1.0, FloatSnap::Left},
+            {MenuAction::ApplyFloatLayout, "Right",        true, false, false, std::nullopt, 1.0, FloatSnap::Right},
+            {MenuAction::ApplyFloatLayout, "Top-Left",     true, false, false, std::nullopt, 1.0, FloatSnap::TopLeft},
+            {MenuAction::ApplyFloatLayout, "Top-Right",    true, false, false, std::nullopt, 1.0, FloatSnap::TopRight},
+            {MenuAction::ApplyFloatLayout, "Bottom-Left",  true, false, false, std::nullopt, 1.0, FloatSnap::BottomLeft},
+            {MenuAction::ApplyFloatLayout, "Bottom-Right", true, false, false, std::nullopt, 1.0, FloatSnap::BottomRight},
+        };
     } else if (parent.action == MenuAction::Size) {
         sub_items_ = {
-            {MenuAction::Fullscreen, "Full", true, is_fullscreen_, false, std::nullopt, 1.0},
-            {MenuAction::ApplyWidth, "25% (1/4)", true, false, false, std::nullopt, menu_const::kWidthSnaps[0]},
-            {MenuAction::ApplyWidth, "33% (1/3)", true, false, false, std::nullopt, menu_const::kWidthSnaps[1]},
-            {MenuAction::ApplyWidth, "50% (1/2)", true, false, false, std::nullopt, menu_const::kWidthSnaps[2]},
-            {MenuAction::ApplyWidth, "67% (2/3)", true, false, false, std::nullopt, menu_const::kWidthSnaps[3]},
-            {MenuAction::ApplyWidth, "75% (3/4)", true, false, false, std::nullopt, menu_const::kWidthSnaps[4]},
-            {MenuAction::ApplyWidth, "100%", true, false, false, std::nullopt, menu_const::kWidthSnaps[5]},
+            {MenuAction::Fullscreen, "Full", true, is_fullscreen_, false, std::nullopt, 1.0, FloatSnap::CenterFull},
+            {MenuAction::ApplyWidth, "25% (1/4)", true, false, false, std::nullopt, menu_const::kWidthSnaps[0], FloatSnap::CenterFull},
+            {MenuAction::ApplyWidth, "33% (1/3)", true, false, false, std::nullopt, menu_const::kWidthSnaps[1], FloatSnap::CenterFull},
+            {MenuAction::ApplyWidth, "50% (1/2)", true, false, false, std::nullopt, menu_const::kWidthSnaps[2], FloatSnap::CenterFull},
+            {MenuAction::ApplyWidth, "67% (2/3)", true, false, false, std::nullopt, menu_const::kWidthSnaps[3], FloatSnap::CenterFull},
+            {MenuAction::ApplyWidth, "75% (3/4)", true, false, false, std::nullopt, menu_const::kWidthSnaps[4], FloatSnap::CenterFull},
+            {MenuAction::ApplyWidth, "100%", true, false, false, std::nullopt, menu_const::kWidthSnaps[5], FloatSnap::CenterFull},
         };
     }
 
@@ -156,6 +169,7 @@ bool ListMenu::handleClick(
         out_result.action = item.action;
         out_result.color = item.color;
         out_result.width_proportion = item.width_proportion;
+        out_result.float_snap = item.float_snap;
         out_targets = target_ids_;
         out_apply_to_app = apply_to_app_;
         cancel();
@@ -197,6 +211,7 @@ void ListMenu::cancel() {
     hovered_idx_ = -1;
     open_progress_ = 1.0;
     is_fullscreen_ = false;
+    is_floating_single_ = false;
     target_ids_.clear();
     items_.clear();
     sub_open_ = false;

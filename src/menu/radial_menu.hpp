@@ -13,6 +13,7 @@ enum class RadialLevel {
     Root,
     ColorPicker,
     SizeDial,
+    FloatSizeDial,
 };
 
 struct RadialItem {
@@ -29,6 +30,7 @@ class RadialMenu {
 public:
     static constexpr double kInnerRadius = 50.0;
     static constexpr double kOuterRadius = 96.0;
+    static constexpr double kFloatCenterRadius = kInnerRadius * 0.30; // ~1/3 от радиуса пустого центра
 
     bool isOpen() const { return open_; }
     RadialLevel level() const { return level_; }
@@ -57,6 +59,11 @@ public:
     static double dialEndAngle();
     static double proportionToAngle(double p);
 
+    // Для подменю Size у плавающих окон (8 направлений + центр)
+    FloatSnap floatSnap() const { return float_snap_; }
+    bool floatSnapActive() const { return float_snap_active_; }
+    bool isFloatingSingle() const { return is_floating_single_; }
+
     // Открывает 1-й уровень меню в точке (x, y) для указанной группы окон.
     void open(
         double x,
@@ -74,10 +81,12 @@ public:
 private:
     void enterColorLevel(double new_cx, double new_cy);
     void enterSizeLevel(double new_cx, double new_cy);
+    void enterFloatSizeLevel(double new_cx, double new_cy);
 
     bool open_ = false;
     bool apply_to_app_ = false;
     bool is_fullscreen_ = false;
+    bool is_floating_single_ = false;
     RadialLevel level_ = RadialLevel::Root;
     double cx_ = 0.0;
     double cy_ = 0.0;
@@ -94,6 +103,9 @@ private:
     double color_hue_deg_ = 180.0;
     bool color_on_ring_ = false;
     bool color_on_reset_ = false;
+
+    FloatSnap float_snap_ = FloatSnap::CenterFull;
+    bool float_snap_active_ = false;
 };
 
 } // namespace tabmgr

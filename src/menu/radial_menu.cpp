@@ -72,6 +72,7 @@ void RadialMenu::open(
     open_ = true;
     apply_to_app_ = ctx.apply_to_app;
     is_fullscreen_ = ctx.is_fullscreen;
+    is_floating_single_ = (ctx.any_floating && !ctx.is_group);
     level_ = RadialLevel::Root;
     cx_ = x;
     cy_ = y;
@@ -82,6 +83,8 @@ void RadialMenu::open(
     dial_proportion_ = initial_width_prop_;
     dial_on_arc_ = false;
     dial_on_full_ = false;
+    float_snap_ = FloatSnap::CenterFull;
+    float_snap_active_ = false;
 
     auto built = buildRootMenuItems(ctx, menu_items);
     items_.clear();
@@ -153,6 +156,18 @@ void RadialMenu::enterSizeLevel(double new_cx, double new_cy) {
     dial_on_full_ = false;
 }
 
+// Раскрывает 2-й уровень размеров и позиций для плавающего окна (8 направлений + центр).
+void RadialMenu::enterFloatSizeLevel(double new_cx, double new_cy) {
+    level_ = RadialLevel::FloatSizeDial;
+    cx_ = new_cx;
+    cy_ = new_cy;
+    open_progress_ = 0.0;
+    hovered_idx_ = -1;
+    items_.clear();
+    float_snap_ = FloatSnap::CenterFull;
+    float_snap_active_ = false;
+}
+
 // Обновляет активный сектор / положение шарика регулятора и выполняет автоматический переход на 2-й уровень.
 bool RadialMenu::updateCursor(double x, double y) {
     if (!open_) return false;
@@ -181,6 +196,23 @@ bool RadialMenu::updateCursor(double x, double y) {
         }
         return (prev_ring != color_on_ring_) || (prev_reset != color_on_reset_) ||
                (std::abs(prev_hue - color_hue_deg_) > 0.5);
+    }
+
+    if (level_ == RadialLevel::FloatSizeDial) {
+        bool prev_active = float_snap_active_;
+        FloatSnap prev_snap = float_snap_;
+
+        float_snap_active_ = false;
+        if (dist <= kFloatCenterRadius) {
+            float_snap_ = FloatSnap::CenterFull;
+            float_snap_active_ = true;
+        } else if (dist >= kInnerRadius) {
+            double deg = normalizeAngle(std::atan2(dy, dx)) * 180.0 / kPi;
+            int sector = static_cast<int>(std::floor((deg + 22.5) / 45.0)) % 8;
+            float_snap_ = static_cast<FloatSnap>(sector);
+            float_snap_active_ = true;
+        }
+        return (prev_active != float_snap_active_) || (prev_snap != float_snap_);
     }
 
     if (level_ == RadialLevel::SizeDial) {
@@ -239,7 +271,8 @@ bool RadialMenu::updateCursor(double x, double y) {
             return true;
         }
         if (item.action == MenuAction::Size) {
-            enterSizeLevel(new_cx, new_cy);
+            if (is_floating_single_) enterFloatSizeLevel(new_cx, new_cy);
+            else enterSizeLevel(new_cx, new_cy);
             return true;
         }
     }
@@ -265,6 +298,15 @@ MenuResult RadialMenu::closeAndTakeResult() {
         } else if (color_on_ring_) {
             res.action = MenuAction::ApplyColor;
             res.color = colorFromHue();
+        }
+        cancel();
+        return res;
+    }
+
+    if (level_ == RadialLevel::FloatSizeDial) {
+        if (float_snap_active_) {
+            res.action = MenuAction::ApplyFloatLayout;
+            res.float_snap = float_snap_;
         }
         cancel();
         return res;
@@ -302,12 +344,15 @@ void RadialMenu::cancel() {
     apply_to_app_ = false;
     open_progress_ = 1.0;
     is_fullscreen_ = false;
+    is_floating_single_ = false;
     level_ = RadialLevel::Root;
     hovered_idx_ = -1;
     dial_on_arc_ = false;
     dial_on_full_ = false;
     color_on_ring_ = false;
     color_on_reset_ = false;
+    float_snap_ = FloatSnap::CenterFull;
+    float_snap_active_ = false;
     target_ids_.clear();
     items_.clear();
 }

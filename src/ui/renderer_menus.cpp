@@ -183,6 +183,87 @@ void Renderer::drawSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& c
     }
 }
 
+// Рисует 2-й уровень размеров и позиций для плавающего окна:
+// 8 направлений по кругу (стороны: 1/3×1, верх/низ: 1×1/3, углы: 1/3×1/2) + центральная точка (почти весь экран).
+void Renderer::drawFloatSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& cfg) {
+    const double cx = menu.centerX();
+    const double cy = menu.centerY();
+    const double r_in = RadialMenu::kInnerRadius;
+    const double r_out = RadialMenu::kOuterRadius;
+    const double r_mid = (r_in + r_out) / 2.0;
+    const double r_center = RadialMenu::kFloatCenterRadius;
+
+    auto drawPreview = [&](double px, double py, double pw, double ph, FloatSnap snap, bool hovered) {
+        roundedRectPath(cr, px - pw / 2.0, py - ph / 2.0, pw, ph, 2.0);
+        cairo_set_line_width(cr, 1.0);
+        setColor(cr, hovered ? Color::rgba(255, 255, 255, 0.85) : Color::rgba(175, 185, 205, 0.55));
+        cairo_stroke(cr);
+
+        const FloatSnapRect r = computeFloatSnapRect(snap, px - pw / 2.0, py - ph / 2.0, pw, ph, 1.5);
+        roundedRectPath(cr, r.x, r.y, r.w, r.h, 1.0);
+        setColor(cr, hovered ? cfg.theme.active_border : Color::rgba(195, 210, 232, 0.78));
+        cairo_fill(cr);
+    };
+
+    const double slice = kPi / 4.0; // 45°
+    for (int s = 0; s < 8; ++s) {
+        const auto snap = static_cast<FloatSnap>(s);
+        const bool hovered = menu.floatSnapActive() && (menu.floatSnap() == snap);
+        const double mid = static_cast<double>(s) * slice;
+        const double a0 = mid - slice / 2.0;
+        const double a1 = mid + slice / 2.0;
+
+        cairo_new_path(cr);
+        cairo_arc(cr, cx, cy, r_out, a0, a1);
+        cairo_arc_negative(cr, cx, cy, r_in, a1, a0);
+        cairo_close_path(cr);
+        setColor(cr, hovered ? Color::rgba(52, 58, 72, 0.94) : Color::rgba(22, 25, 34, 0.88));
+        cairo_fill(cr);
+
+        cairo_save(cr);
+        cairo_set_line_width(cr, 1.0);
+        setColor(cr, Color::rgba(80, 90, 112, 0.55));
+        cairo_move_to(cr, cx + std::cos(a0) * r_in, cy + std::sin(a0) * r_in);
+        cairo_line_to(cr, cx + std::cos(a0) * r_out, cy + std::sin(a0) * r_out);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+
+        if (hovered) {
+            cairo_save(cr);
+            cairo_set_line_width(cr, 3.5);
+            setColor(cr, cfg.theme.active_border);
+            cairo_new_path(cr);
+            cairo_arc(cr, cx, cy, r_out + 1.5, a0, a1);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+        }
+
+        drawPreview(cx + std::cos(mid) * r_mid, cy + std::sin(mid) * r_mid, 20.0, 13.0, snap, hovered);
+    }
+
+    cairo_save(cr);
+    cairo_set_line_width(cr, 1.0);
+    setColor(cr, Color::rgba(90, 100, 122, 0.55));
+    cairo_new_path(cr);
+    cairo_arc(cr, cx, cy, r_in, 0.0, 2.0 * kPi);
+    cairo_stroke(cr);
+    cairo_new_path(cr);
+    cairo_arc(cr, cx, cy, r_out, 0.0, 2.0 * kPi);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+
+    // Маленькая центральная точка (~1/3 от радиуса пустого круга) — почти полный экран с отступами.
+    const bool center_hovered = menu.floatSnapActive() && (menu.floatSnap() == FloatSnap::CenterFull);
+    cairo_new_path(cr);
+    cairo_arc(cr, cx, cy, r_center, 0.0, 2.0 * kPi);
+    setColor(cr, center_hovered ? Color::rgba(52, 58, 72, 0.96) : Color::rgba(22, 25, 34, 0.88));
+    cairo_fill_preserve(cr);
+    cairo_set_line_width(cr, center_hovered ? 2.0 : 1.0);
+    setColor(cr, center_hovered ? cfg.theme.active_border : Color::rgba(90, 100, 122, 0.65));
+    cairo_stroke(cr);
+    drawPreview(cx, cy, 13.0, 9.0, FloatSnap::CenterFull, center_hovered);
+}
+
 // Рисует 1-й уровень кругового меню (равные секторы, прозрачный центр, иконки и внешняя дуга подсветки).
 void Renderer::drawRadialRoot(cairo_t* cr, const RadialMenu& menu, const Config& cfg) {
     const auto& items = menu.items();
@@ -259,6 +340,7 @@ void Renderer::drawRadialMenu(cairo_t* cr, const RadialMenu& menu, const Config&
         // - Root: с опорного нижнего сектора (a0..a1)
         // - ColorPicker: с Reset сверху (245°..295°)
         // - SizeDial: с Full сверху (240°..300°)
+        // - FloatSizeDial: равномерное раскрытие на 360° от -90° (сверху)
         double start_ang = 0.0;
         double min_sweep = 0.0;
         if (menu.level() == RadialLevel::Root) {
@@ -270,6 +352,9 @@ void Renderer::drawRadialMenu(cairo_t* cr, const RadialMenu& menu, const Config&
         } else if (menu.level() == RadialLevel::ColorPicker) {
             start_ang = menu_const::kColorGapStartDeg * kPi / 180.0;
             min_sweep = (menu_const::kColorGapEndDeg - menu_const::kColorGapStartDeg) * kPi / 180.0;
+        } else if (menu.level() == RadialLevel::FloatSizeDial) {
+            start_ang = -kPi / 2.0;
+            min_sweep = 0.0;
         } else {
             start_ang = menu_const::kSizeGapStartDeg * kPi / 180.0;
             min_sweep = (menu_const::kSizeGapEndDeg - menu_const::kSizeGapStartDeg) * kPi / 180.0;
@@ -286,9 +371,10 @@ void Renderer::drawRadialMenu(cairo_t* cr, const RadialMenu& menu, const Config&
     }
 
     switch (menu.level()) {
-    case RadialLevel::ColorPicker: drawColorWheel(cr, menu, cfg); break;
-    case RadialLevel::SizeDial:    drawSizeDial(cr, menu, cfg);   break;
-    case RadialLevel::Root:        drawRadialRoot(cr, menu, cfg); break;
+    case RadialLevel::ColorPicker:   drawColorWheel(cr, menu, cfg);    break;
+    case RadialLevel::SizeDial:      drawSizeDial(cr, menu, cfg);      break;
+    case RadialLevel::FloatSizeDial: drawFloatSizeDial(cr, menu, cfg); break;
+    case RadialLevel::Root:          drawRadialRoot(cr, menu, cfg);    break;
     }
 
     if (clipped) {
@@ -347,6 +433,19 @@ void Renderer::drawListMenu(cairo_t* cr, const ListMenu& menu, const Config& cfg
                 cairo_set_line_width(cr, 1.0);
                 setColor(cr, Color::rgba(255, 255, 255, 0.55));
                 cairo_stroke(cr);
+            } else if (item.action == MenuAction::ApplyFloatLayout) {
+                const double mpw = 16.0;
+                const double mph = 11.0;
+                const double mpx = px + 18.0 - mpw / 2.0;
+                const double mpy = iy + item_h / 2.0 - mph / 2.0;
+                roundedRectPath(cr, mpx, mpy, mpw, mph, 1.5);
+                cairo_set_line_width(cr, 1.0);
+                setColor(cr, hovered ? Color::rgba(255, 255, 255, 0.85) : Color::rgba(175, 185, 205, 0.55));
+                cairo_stroke(cr);
+                const FloatSnapRect r = computeFloatSnapRect(item.float_snap, mpx, mpy, mpw, mph, 1.2);
+                roundedRectPath(cr, r.x, r.y, r.w, r.h, 0.8);
+                setColor(cr, hovered ? cfg.theme.active_border : fg);
+                cairo_fill(cr);
             } else if (item.action != MenuAction::ApplyWidth) {
                 drawActionIcon(cr, item.action, px + 18.0, iy + item_h / 2.0, 7.5, fg, item.alt_icon);
             }

@@ -28,6 +28,11 @@ struct MapLayout {
 
     int viewport_x = 0;
     int viewport_w = 192;
+    bool has_floating = false;
+    int float_divider_x = 0;
+    int float_zone_x = 0;
+    int float_zone_w = 0;
+    int float_card_size = 0;
     double open_progress = 1.0; // 0..1 для двухфазного появления/закрытия карты (scrim -> контент)
 
     std::vector<WorkspaceRow> rows;
@@ -49,6 +54,8 @@ struct MapLayout {
     // Возвращает id карточки окна под координатами (px, py) или 0, если мимо.
     uint64_t hitTestCard(int px, int py) const;
     const WorkspaceRow* hitTestNewWsRow(int px, int py) const;
+    // Возвращает строку, в чью правую зону плавающих окон попала точка (px, py).
+    const WorkspaceRow* hitTestFloatZone(int px, int py) const;
     DropTarget computeDropTarget(
         int px,
         int py,

@@ -461,6 +461,11 @@ void WaylandApp::markDirty() {
 // Перерисовывает и отправляет кадр композитору, только если стоит флаг dirty и поверхность настроена.
 void WaylandApp::redrawIfNeeded() {
     if (!visible_ || !dirty_ || !overlay_configured_ || !overlay_surface_) return;
+    // Актуализируем геометрию до acquireOverlayBuffer(), чтобы hit-test оставался валидным даже если оба SHM-буфера заняты.
+    layout_.rebuild(
+        niri_.workspaces(), niri_.windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
+        view_left_cache_, input_.colScrollMap(), &input_.rowSlidePx());
+
     ShmBuffer* buf = acquireOverlayBuffer(width_, height_);
     if (!buf) {
         // Оба буфера заняты: ставим frame-callback, чтобы не потерять текущий dirty-кадр/закрытие/анимацию.
@@ -473,11 +478,6 @@ void WaylandApp::redrawIfNeeded() {
         }
         return;
     }
-
-    // Перед отрисовкой актуализируем геометрию (например, после события Niri или скролла)
-    layout_.rebuild(
-        niri_.workspaces(), niri_.windowsMut(), cfg_, width_, height_, input_.verticalScrollRow(),
-        view_left_cache_, input_.colScrollMap(), &input_.rowSlidePx());
 
     // Компенсируем любой скачок базового spacer_x (горизонтальный скролл, клик ЛКМ, стрелки/Tab) плавным сдвигом.
     bool seeded_slide = false;
@@ -718,7 +718,7 @@ void WaylandApp::onPointerEnter(void* data, wl_pointer*, uint32_t, wl_surface* s
         }
         return;
     }
-    if (surf == self->overlay_surface_) {
+    if (surf == self->overlay_surface_ && !self->closing_) {
         auto res = self->input_.onPointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy), self->layout_, self->niri_, self->cfg_);
         self->handleInputResult(res);
     }

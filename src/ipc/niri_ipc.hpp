@@ -46,6 +46,7 @@ public:
     bool toggleWindowFloating(uint64_t id);
     bool fullscreenWindow(uint64_t id);
     bool setWindowWidthProportion(uint64_t id, double proportion);
+    bool setFloatingWindowGeometry(uint64_t id, int x, int y, int w, int h);
     bool moveWindowToWorkspace(uint64_t win_id, int target_ws_idx, bool focus = false);
     bool moveColumnToIndex(int col_idx);
     bool consumeOrExpelWindowRight(uint64_t win_id);

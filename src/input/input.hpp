@@ -19,6 +19,7 @@ class NiriIpc;
 struct DragState {
     bool active_press = false;
     bool is_dragging = false;
+    int float_target_ws_idx = 0;    // Целевой стол при перетаскивании в правую зону плавающих окон (0 = левая тайловая область)
     uint64_t source_card_id = 0;
     // Копия карточки по значению: безопасно даже если окно закроется во время перетаскивания.
     std::optional<WindowCard> ghost_card;
@@ -112,7 +113,9 @@ private:
         const MenuResult& rr,
         const std::vector<uint64_t>& ids,
         bool apply_to_app,
-        NiriIpc& niri);
+        NiriIpc& niri,
+        int monitor_w = 1920,
+        int monitor_h = 1080);
     void startClosingAnim(const std::vector<uint64_t>& ids, const NiriIpc& niri);
     InputResult handleMiddleClick(int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri);
     InputResult handleRightButton(bool pressed, int ix, int iy, const Modifiers& mods, MapLayout& layout, NiriIpc& niri, const Config& cfg);

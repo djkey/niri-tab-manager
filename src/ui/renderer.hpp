@@ -38,6 +38,7 @@ private:
     void drawRadialCenterText(cairo_t* cr, double cx, double cy, const std::string& text, const Config& cfg);
     void drawColorWheel(cairo_t* cr, const RadialMenu& menu, const Config& cfg);
     void drawSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& cfg);
+    void drawFloatSizeDial(cairo_t* cr, const RadialMenu& menu, const Config& cfg);
     void drawRadialRoot(cairo_t* cr, const RadialMenu& menu, const Config& cfg);
     void drawCard(
         cairo_t* cr,

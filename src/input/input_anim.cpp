@@ -95,14 +95,21 @@ bool InputController::stepAnimations(double dt, NiriIpc& niri, const MapLayout& 
     if (drop_anim_.active) {
         drop_anim_.elapsed += dt;
         // Обновляем цель по реальному положению карточки в layout, если Niri уже перенёс окно.
+        bool found_target = false;
         for (const auto& row : layout.rows) {
-            for (const auto& rc : row.cards) {
-                if (rc.card_id == drop_anim_.target_id) {
-                    drop_anim_.target_x = rc.rect.x;
-                    drop_anim_.target_y = rc.rect.y;
-                    break;
+            auto checkList = [&](const std::vector<RowCard>& list) {
+                for (const auto& rc : list) {
+                    if (rc.card_id == drop_anim_.target_id) {
+                        drop_anim_.target_x = rc.rect.x;
+                        drop_anim_.target_y = rc.rect.y;
+                        found_target = true;
+                        break;
+                    }
                 }
-            }
+            };
+            checkList(row.cards);
+            if (!found_target) checkList(row.float_cards);
+            if (found_target) break;
         }
         if (drop_anim_.elapsed >= drop_anim_.duration) {
             drop_anim_ = {};

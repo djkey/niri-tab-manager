@@ -17,6 +17,7 @@ struct ListMenuItem {
     bool has_submenu = false;
     std::optional<Color> color;
     double width_proportion = 1.0;
+    FloatSnap float_snap = FloatSnap::CenterFull;
 };
 
 // Состояние классического выпадающего контекстного меню с подменю (режим context_menu = list).
@@ -81,6 +82,7 @@ private:
     double open_progress_ = 1.0;
     bool apply_to_app_ = false;
     bool is_fullscreen_ = false;
+    bool is_floating_single_ = false;
     std::vector<uint64_t> target_ids_;
     std::vector<ListMenuItem> items_;
 

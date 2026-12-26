@@ -20,7 +20,25 @@ void MapLayout::rebuild(
     monitor_w = mon_w;
     monitor_h = mon_h;
     viewport_w = static_cast<int>(std::lround(mon_w * l.scale_k));
-    viewport_x = (mon_w - viewport_w) / 2;
+
+    // Проверяем, есть ли реально хотя бы одно плавающее окно (для показа разделителей).
+    has_floating = false;
+    for (const auto& w : wins) {
+        if (w.is_floating || w.col <= 0) {
+            has_floating = true;
+            break;
+        }
+    }
+
+    // Постоянно резервируем правую зону для плавающих окон (начиная с ~74% ширины экрана)
+    // и оставляем небольшой отступ у самого правого края под перекидывание на соседний экран.
+    float_card_size = l.row_height;
+    float_divider_x = static_cast<int>(std::lround(mon_w * 0.74));
+    float_zone_x = float_divider_x + l.card_gap * 2;
+    const int right_edge_reserve = std::max(l.viewport_padding * 2, static_cast<int>(std::lround(mon_w * 0.03)));
+    float_zone_w = std::max(float_card_size, mon_w - float_zone_x - right_edge_reserve);
+    // Центрируем вьюпорт основных окон внутри левой области [0, float_divider_x).
+    viewport_x = std::max(l.viewport_padding, (float_divider_x - viewport_w) / 2);
 
     int row_step = l.row_height + l.row_gap;
     scroll_area_h = l.visible_rows * row_step - l.row_gap + l.viewport_padding * 2 + l.peek_height * 2;
@@ -42,7 +60,7 @@ void MapLayout::rebuild(
 
         WorkspaceRow row = buildWorkspaceRow(
             ws, ws_wins, mon_w, l, view_left_cache, col_scroll_map);
-        if (row.cards.empty()) continue;
+        if (row.cards.empty() && row.float_cards.empty()) continue;
 
         // Без clamp в 0: если слева много широких окон (left_width > viewport_x),
         // крайние просто уходят за левый край экрана, а center_idx остаётся строго в центре (viewport_x).
@@ -113,17 +131,16 @@ void MapLayout::rebuild(
         row.y = scroll_area_y + row_local_top - scroll_px;
         row.height = l.row_height;
         row.track_x = row.spacer_x;
+        row.float_x = float_zone_x;
 
         if (row.is_new_ws_row) continue;
 
-        int cur_x = row.track_x;
-        for (size_t c = 0; c < row.cards.size(); ++c) {
-            auto& rc = row.cards[c];
-            rc.rect = {cur_x, row.y, rc.width, row.height};
+        auto applyCardGeometry = [&](RowCard& rc, int cx, int slot_idx) {
+            rc.rect = {cx, row.y, rc.width, row.height};
             for (auto& w : wins) {
                 if (w.id != rc.card_id) continue;
                 w.ws_idx = row.ws_idx;
-                w.slot_idx = static_cast<int>(c);
+                w.slot_idx = slot_idx;
                 w.orig_col_idx = rc.orig_col_idx;
                 w.card_w = rc.width;
                 w.is_peek = rc.is_peek;
@@ -140,8 +157,18 @@ void MapLayout::rebuild(
                 }
                 break;
             }
+        };
 
-            cur_x += rc.width + l.card_gap;
+        int cur_x = row.track_x;
+        for (size_t c = 0; c < row.cards.size(); ++c) {
+            applyCardGeometry(row.cards[c], cur_x, static_cast<int>(c));
+            cur_x += row.cards[c].width + l.card_gap;
+        }
+
+        int fx = row.float_x;
+        for (size_t c = 0; c < row.float_cards.size(); ++c) {
+            applyCardGeometry(row.float_cards[c], fx, static_cast<int>(c));
+            fx += row.float_cards[c].width + l.card_gap;
         }
     }
 }
@@ -164,6 +191,13 @@ uint64_t MapLayout::hitTestCard(int px, int py) const {
     for (const auto& row : rows) {
         if (row.is_new_ws_row || row.opacity <= 0.01) continue;
         if (py < row.y || py > row.y + row.height) continue;
+        for (const auto& rc : row.float_cards) {
+            if (rc.card_id != 0 && rc.rect.contains(px, py)) {
+                return rc.card_id;
+            }
+        }
+        // Не попадаем в тайловые карточки, если курсор находится правее разделителя плавающей зоны.
+        if (has_floating && px >= float_divider_x) continue;
         for (const auto& rc : row.cards) {
             if (rc.card_id != 0 && rc.rect.contains(px, py)) {
                 return rc.card_id;
@@ -179,6 +213,18 @@ const WorkspaceRow* MapLayout::hitTestNewWsRow(int px, int py) const {
         if (!row.is_new_ws_row || row.opacity <= 0.01) continue;
         if (px >= row.spacer_x && px <= row.spacer_x + viewport_w &&
             py >= row.y && py <= row.y + row.height) {
+            return &row;
+        }
+    }
+    return nullptr;
+}
+
+// Возвращает строку рабочего стола, в чью правую зону плавающих окон попали координаты (px, py).
+const WorkspaceRow* MapLayout::hitTestFloatZone(int px, int py) const {
+    if (px < float_divider_x) return nullptr;
+    for (const auto& row : rows) {
+        if (row.is_new_ws_row || row.opacity <= 0.01) continue;
+        if (py >= row.y && py <= row.y + row.height) {
             return &row;
         }
     }
@@ -249,7 +295,8 @@ DropTarget MapLayout::computeDropTarget(
     res.slot = slot;
     res.indicator_x = line_x - l.drop_indicator_width / 2;
 
-    if (target->ws_idx == source_ws_idx && (slot == orig_slot_idx || slot == orig_slot_idx + 1)) {
+    // Проверяем, не совпадает ли слот с исходной позицией перетаскиваемого тайлового окна.
+    if (orig_slot_idx >= 0 && target->ws_idx == source_ws_idx && (slot == orig_slot_idx || slot == orig_slot_idx + 1)) {
         res.valid = false; // Исходное место — индикатор не показываем
     }
     return res;
