@@ -103,6 +103,9 @@ private:
     DropAnim drop_anim_;
     std::unordered_map<uint64_t, ClosingCardAnim> closing_cards_;
     DropTarget drop_target_;
+    int between_rows_ws_idx_ = 0;
+    double between_rows_elapsed_ = 0.0;
+    static constexpr double kBetweenRowsDelaySec = 0.25;
     RadialMenu radial_menu_;
     ListMenu list_menu_;
 };

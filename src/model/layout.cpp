@@ -238,6 +238,39 @@ DropTarget MapLayout::computeDropTarget(
     const LayoutConfig& cfg) const {
     const LayoutConfig l = cfg.scaled();
     DropTarget res;
+
+    // 1. Проверяем попадание в горизонтальный зазор между строками (или над самой первой строкой)
+    //    для создания нового рабочего стола прямо в этом месте: ------[+]------
+    const int gap_half = std::max(10, l.row_gap / 2 + 4);
+    const WorkspaceRow* prev_row = nullptr;
+    for (const auto& row : rows) {
+        if (row.opacity <= 0.01) continue;
+        if (!row.is_new_ws_row) {
+            if (!prev_row) {
+                int top_mid = row.y - l.row_gap / 2;
+                if (py >= top_mid - gap_half && py <= top_mid + gap_half) {
+                    res.valid = true;
+                    res.is_between_rows = true;
+                    res.target_ws_idx = row.ws_idx;
+                    res.indicator_x = viewport_x;
+                    res.indicator_y = top_mid;
+                    return res;
+                }
+            } else {
+                int mid_y = (prev_row->y + prev_row->height + row.y) / 2;
+                if (py >= mid_y - gap_half && py <= mid_y + gap_half) {
+                    res.valid = true;
+                    res.is_between_rows = true;
+                    res.target_ws_idx = row.ws_idx;
+                    res.indicator_x = viewport_x;
+                    res.indicator_y = mid_y;
+                    return res;
+                }
+            }
+        }
+        prev_row = &row;
+    }
+
     const WorkspaceRow* target = nullptr;
     for (const auto& row : rows) {
         if (row.opacity <= 0.01) continue;

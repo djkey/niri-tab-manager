@@ -314,6 +314,10 @@ bool NiriIpc::moveWindowToWorkspace(uint64_t win_id, int target_ws_idx, bool foc
     });
 }
 
+bool NiriIpc::moveWorkspaceToIndex(int idx) {
+    return sendAction({{"MoveWorkspaceToIndex", {{"index", std::max(1, idx)}}}});
+}
+
 bool NiriIpc::moveColumnToIndex(int col_idx) {
     return sendAction({{"MoveColumnToIndex", {{"index", col_idx}}}});
 }

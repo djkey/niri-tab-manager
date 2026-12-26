@@ -13,6 +13,8 @@ namespace tabmgr {
 void InputController::reset(const MapLayout& layout, uint64_t active_win_id, double max_scroll_row) {
     drag_ = {};
     drop_target_ = {};
+    between_rows_ws_idx_ = 0;
+    between_rows_elapsed_ = 0.0;
     radial_menu_.cancel();
     list_menu_.cancel();
     multi_selected_.clear();
@@ -138,9 +140,23 @@ InputResult InputController::onPointerMotion(double x, double y, MapLayout& layo
             if (const WorkspaceRow* fz = layout.hitTestFloatZone(ix, iy)) {
                 drag_.float_target_ws_idx = fz->ws_idx;
                 drop_target_ = {};
+                between_rows_ws_idx_ = 0;
+                between_rows_elapsed_ = 0.0;
             } else {
                 drag_.float_target_ws_idx = 0;
-                drop_target_ = layout.computeDropTarget(ix, iy, drag_.source_ws_idx, drag_.orig_slot_idx, cfg.layout);
+                DropTarget next_dt = layout.computeDropTarget(ix, iy, drag_.source_ws_idx, drag_.orig_slot_idx, cfg.layout);
+                if (next_dt.is_between_rows && next_dt.valid) {
+                    if (next_dt.target_ws_idx != between_rows_ws_idx_) {
+                        between_rows_ws_idx_ = next_dt.target_ws_idx;
+                        between_rows_elapsed_ = 0.0;
+                    }
+                    next_dt.valid = (between_rows_elapsed_ >= kBetweenRowsDelaySec);
+                    if (!next_dt.valid) animating_ = true;
+                } else {
+                    between_rows_ws_idx_ = 0;
+                    between_rows_elapsed_ = 0.0;
+                }
+                drop_target_ = next_dt;
             }
             res.dirty = true;
         }
@@ -503,6 +519,48 @@ InputResult InputController::handleLeftButton(
             }
             drag_ = {};
             drop_target_ = {};
+            if (!mods.multi_select && !multi_selected_.empty()) {
+                multi_selected_.clear();
+                syncSelectionFlags(layout, niri);
+            }
+            res.dirty = true;
+            return res;
+        }
+        if (drop_target_.valid && drop_target_.is_between_rows && !drag_.moving_ids.empty()) {
+            const int target_insert_idx = drop_target_.target_ws_idx;
+            int new_ws_idx = 1;
+            for (const auto& ws : niri.store().workspaces()) {
+                new_ws_idx = std::max(new_ws_idx, ws.idx + 1);
+            }
+            const auto& ids = drag_.moving_ids;
+            niri.moveWindowToWorkspace(ids[0], new_ws_idx, false);
+            niri.store().refreshFrozenStates();
+            niri.refreshSnapshot();
+            int actual_new_ws_idx = new_ws_idx;
+            if (const WindowCard* first_moved = niri.store().findWindowById(ids[0])) {
+                if (const WorkspaceInfo* real_ws = niri.store().findWorkspaceById(first_moved->workspace_id)) {
+                    actual_new_ws_idx = real_ws->idx;
+                }
+            }
+            for (size_t i = 1; i < ids.size(); ++i) {
+                niri.moveWindowToWorkspace(ids[i], actual_new_ws_idx, false);
+                niri.refreshSnapshot();
+                if (const WindowCard* first_moved = niri.store().findWindowById(ids[0])) {
+                    if (const WorkspaceInfo* real_ws = niri.store().findWorkspaceById(first_moved->workspace_id)) {
+                        actual_new_ws_idx = real_ws->idx;
+                    }
+                }
+            }
+            niri.focusWindow(ids[0]);
+            niri.moveWorkspaceToIndex(target_insert_idx);
+            if (initial_active_win_id_ != 0 && initial_active_win_id_ != ids[0]) {
+                niri.focusWindow(initial_active_win_id_);
+            }
+            layout.rows.clear();
+            drag_ = {};
+            drop_target_ = {};
+            between_rows_ws_idx_ = 0;
+            between_rows_elapsed_ = 0.0;
             if (!mods.multi_select && !multi_selected_.empty()) {
                 multi_selected_.clear();
                 syncSelectionFlags(layout, niri);

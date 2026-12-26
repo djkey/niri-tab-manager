@@ -120,6 +120,17 @@ bool InputController::stepAnimations(double dt, NiriIpc& niri, const MapLayout& 
         }
     }
 
+    // 4b. Задержка перед показом линии вставки нового стола ------[+]------ при удержании между строками.
+    if (drag_.is_dragging && drop_target_.is_between_rows && !drop_target_.valid) {
+        between_rows_elapsed_ += dt;
+        if (between_rows_elapsed_ >= kBetweenRowsDelaySec) {
+            drop_target_.valid = true;
+            changed = true;
+        } else {
+            any_active = true;
+        }
+    }
+
     // 5. Круговое раскрытие меню ПКМ (1-й и 2-й уровни)
     if (radial_menu_.isOpen() && radial_menu_.stepAnimation(dt)) {
         any_active = true;

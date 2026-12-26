@@ -79,7 +79,7 @@ struct LayoutConfig {
     int visible_rows = 4;
     int visible_side_cards = 4;
     int row_height = 76;
-    int row_gap = 10;
+    int row_gap = 15;
     int card_gap = 8;
     int peek_height = 36;
     int viewport_padding = 4;

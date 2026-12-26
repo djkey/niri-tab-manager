@@ -2,7 +2,7 @@
 
 pkgs.stdenv.mkDerivation {
   pname = "nirimap";
-  version = "1.4.1";
+  version = "1.5.0";
 
   src = pkgs.lib.cleanSourceWith {
     src = ./.;

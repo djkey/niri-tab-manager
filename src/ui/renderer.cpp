@@ -195,9 +195,48 @@ void Renderer::render(
     // Индикатор места вставки и призрак под курсором рисуем поверх всего
     if (drag.is_dragging) {
         if (drop_target.valid) {
-            setColor(cr, cfg.theme.drop_indicator);
-            roundedRectPath(cr, drop_target.indicator_x, drop_target.indicator_y, cfg.layout.scaled().drop_indicator_width, drop_target.indicator_h, 2);
-            cairo_fill(cr);
+            if (drop_target.is_between_rows) {
+                // Горизонтальная пунктирная линия вставки нового стола с плюсиком по центру: ------[+]------
+                const double mid_y = drop_target.indicator_y + 0.5;
+                const double center_x = layout.viewport_x + layout.viewport_w / 2.0;
+                const double span_left = std::max(8.0, static_cast<double>(layout.viewport_x) - 140.0);
+                const double max_right = (layout.float_divider_x > 0)
+                    ? static_cast<double>(layout.float_divider_x - 10)
+                    : static_cast<double>(layout.monitor_w - 8);
+                const double span_right = std::min(max_right, static_cast<double>(layout.viewport_x + layout.viewport_w) + 140.0);
+                const double box = 16.0;
+
+                cairo_save(cr);
+                const double dashes[] = {6.0, 4.0};
+                cairo_set_dash(cr, dashes, 2, 0.0);
+                cairo_set_line_width(cr, 2.0);
+                setColor(cr, cfg.theme.active_border);
+                cairo_move_to(cr, span_left, mid_y);
+                cairo_line_to(cr, center_x - box / 2.0 - 4.0, mid_y);
+                cairo_move_to(cr, center_x + box / 2.0 + 4.0, mid_y);
+                cairo_line_to(cr, span_right, mid_y);
+                cairo_stroke(cr);
+
+                cairo_set_dash(cr, nullptr, 0, 0.0);
+                roundedRectPath(cr, center_x - box / 2.0, mid_y - box / 2.0, box, box, 4.0);
+                setColor(cr, Color::rgba(22, 26, 36, 0.96));
+                cairo_fill_preserve(cr);
+                cairo_set_line_width(cr, 1.5);
+                setColor(cr, cfg.theme.active_border);
+                cairo_stroke(cr);
+
+                cairo_set_line_width(cr, 1.8);
+                cairo_move_to(cr, center_x - 4.0, mid_y);
+                cairo_line_to(cr, center_x + 4.0, mid_y);
+                cairo_move_to(cr, center_x, mid_y - 4.0);
+                cairo_line_to(cr, center_x, mid_y + 4.0);
+                cairo_stroke(cr);
+                cairo_restore(cr);
+            } else {
+                setColor(cr, cfg.theme.drop_indicator);
+                roundedRectPath(cr, drop_target.indicator_x, drop_target.indicator_y, cfg.layout.scaled().drop_indicator_width, drop_target.indicator_h, 2);
+                cairo_fill(cr);
+            }
         }
         if (drag.ghost_card) {
             int gx = static_cast<int>(std::lround(view.cursor_x - drag.grab_offset_x));

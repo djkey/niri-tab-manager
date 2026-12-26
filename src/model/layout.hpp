@@ -13,6 +13,7 @@ struct DropTarget {
     int target_ws_idx = 0;
     int slot = 0;
     bool is_new_ws_row = false;
+    bool is_between_rows = false; // Вставка нового рабочего стола в зазор между строками: ------[+]------
     int indicator_x = 0;
     int indicator_y = 0;
     int indicator_h = 0;
